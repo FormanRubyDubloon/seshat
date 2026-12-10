@@ -1,0 +1,88 @@
+{
+  "groups": [
+    {
+      "name": "Weave",
+      "layers": [
+        {
+          "image-name": "4_weave-tiles.svg",
+          "name": "Weave",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Pills",
+      "layers": [
+        {
+          "image-name": "3_inner-pills.svg",
+          "name": "Pills",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Ribbon right",
+      "layers": [
+        {
+          "image-name": "2_ribbon-right.svg",
+          "name": "Ribbon right",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Ribbon left",
+      "layers": [
+        {
+          "image-name": "1_ribbon-left.svg",
+          "name": "Ribbon left",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  },
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "srgb:0.03137,0.03922,0.08627,1.00000"
+      }
+    }
+  ]
+}
