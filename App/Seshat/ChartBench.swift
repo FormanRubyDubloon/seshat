@@ -261,3 +261,36 @@ enum DashboardShots {
         }
     }
 }
+
+/// `--form-shots <folder>`: one measure of each chart form, the Explorer and the Overview board.
+@MainActor enum FormShots {
+    static func startIfAsked(_ model: AppModel) {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "--form-shots"), i + 1 < args.count else { return }
+        let folder = URL(fileURLWithPath: args[i + 1])
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        Task {
+            NSApp.activate()
+            NSApp.windows.first?.setContentSize(NSSize(width: 1440, height: 1000))
+            @MainActor func shot(_ name: String) async {
+                try? await Task.sleep(for: .seconds(1.5))
+                DebugSnapshots.capture(to: folder.appendingPathComponent(name + ".png"))
+            }
+            await shot("explorer")
+            for id in ["StepCount", "SleepAnalysis", "BodyMass", "HeartRate"] {
+                guard let m = model.measures.first(where: { $0.identifier.hasSuffix(id) }) else { continue }
+                model.explorerPath = []
+                try? await Task.sleep(for: .seconds(0.3))
+                model.open(m)
+                try? await Task.sleep(for: .seconds(0.5))
+                model.currentChart?.reduceMotion = true
+                model.currentChart?.show(.quarter)
+                await shot("measure-\(id)")
+            }
+            DashboardScreen.withoutScrolling = true
+            model.sidebar = .dashboard
+            await shot("dashboard")
+            NSApp.terminate(nil)
+        }
+    }
+}

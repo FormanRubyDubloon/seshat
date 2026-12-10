@@ -105,7 +105,7 @@ struct MeasureTile: View {
                 Text(average.map { Format.number($0, unit: measure.displayUnit) } ?? "–").font(Theme.headlineNumber).monospacedDigit()
                 Text(unitLine).font(Theme.body).foregroundStyle(Theme.textSecondary)
             }
-            Sparkline(points: points).frame(height: 44)
+            Sparkline(points: points, form: measure.chartForm).frame(height: 44)
             Text(meta).font(Theme.caption).foregroundStyle(Theme.textSecondary).lineLimit(1)
         }
         .tile()
@@ -146,19 +146,32 @@ struct MeasureTile: View {
 /// A small chart: no axis labels, three faint horizontal lines.
 struct Sparkline: View {
     var points: [ChartPoint]
+    var form: ChartForm = .line
     var color: Color = Theme.chartFirst
 
     var body: some View {
         Chart {
-            LinePlot(points, x: .value("Date", \.date), y: .value("Value", \.value))
-                .foregroundStyle(color)
-                .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            if form == .columns {
+                ForEach(points, id: \.date) { p in
+                    BarMark(x: .value("Date", p.date, unit: TileChart.unit(points)), y: .value("Value", p.value))
+                        .foregroundStyle(color)
+                }
+            } else {
+                LinePlot(points, x: .value("Date", \.date), y: .value("Value", \.value))
+                    .foregroundStyle(color)
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                if form == .dots, points.count <= 60 {
+                    ForEach(points, id: \.date) { p in
+                        PointMark(x: .value("Date", p.date), y: .value("Value", p.value)).foregroundStyle(color).symbolSize(10)
+                    }
+                }
+            }
         }
         .chartXAxis(.hidden)
         .chartYAxis {
             AxisMarks(values: .automatic(desiredCount: 3)) { _ in AxisGridLine().foregroundStyle(Theme.line.opacity(0.6)) }
         }
-        .chartYScale(domain: .automatic(includesZero: false))
+        .chartYScale(domain: .automatic(includesZero: form == .columns))
         .chartLegend(.hidden)
     }
 }

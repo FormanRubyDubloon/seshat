@@ -121,7 +121,9 @@ final class AppModel {
             measures = (try? MeasureListItem.all(in: db)) ?? []
             if summary != nil {
                 phase = .finished
-                sidebar = .dashboard
+                // Pictures of a window come out blank for scroll views once one has shown at launch,
+                // so the picture mode starts on the Explorer.
+                sidebar = ProcessInfo.processInfo.arguments.contains("--form-shots") ? .explorer : .dashboard
                 dashboard = DashboardModel(database: db)
                 DashboardBench.dash = dashboard
                 startFeed(db)
@@ -129,7 +131,7 @@ final class AppModel {
         } catch {
             startupError = error.localizedDescription
         }
-        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self) }
+        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self); FormShots.startIfAsked(self) }
         // For testing: `Seshat --import <path>` starts an import straight away.
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--import"), i + 1 < args.count, interrupted == nil {

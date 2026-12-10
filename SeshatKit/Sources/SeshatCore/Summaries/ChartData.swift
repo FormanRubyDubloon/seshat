@@ -1,6 +1,11 @@
 import Foundation
 import GRDB
 
+/// The kind of chart a measure gets.
+public enum ChartForm: Sendable {
+    case columns, line, dots
+}
+
 /// A measure as the Explorer lists it.
 public struct MeasureListItem: Sendable, Identifiable, Hashable {
     public var id: Int64
@@ -36,6 +41,21 @@ public struct MeasureListItem: Sendable, Identifiable, Hashable {
 
     /// Whether daily values add up (steps a day) or average (heart rate).
     public var adds: Bool { kind != .reading }
+
+    /// How the measure is best drawn: columns for amounts that add up over a day (steps, energy,
+    /// sleep, events), a line for readings taken through the day (heart rate), and a line with each
+    /// reading marked for readings taken now and then (weight, blood pressure).
+    public var chartForm: ChartForm {
+        if adds { return .columns }
+        return Self.occasional.contains(identifier) ? .dots : .line
+    }
+
+    /// Readings taken a few times a day at most, where each one matters.
+    static let occasional: Set<String> = Set([
+        "BodyMass", "BodyMassIndex", "BodyFatPercentage", "LeanBodyMass", "Height", "BloodPressureSystolic",
+        "BloodPressureDiastolic", "VO2Max", "SixMinuteWalkTestDistance", "AppleWalkingSteadiness", "BodyTemperature",
+        "BloodGlucose", "HeartRateRecoveryOneMinute", "WaistCircumference", "AppleSleepingWristTemperature",
+    ].map { "HKQuantityTypeIdentifier" + $0 })
 
     /// A one-line description for the measure screen.
     public var summaryLine: String {

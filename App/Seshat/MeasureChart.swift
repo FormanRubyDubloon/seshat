@@ -61,16 +61,35 @@ struct MeasureChartView: View {
                          series: .value("Stretch", \.series))
                     .foregroundStyle(Theme.textSecondary.opacity(0.11))
             }
-            if style == .rich, chart.sourceLines.isEmpty {
+            if style == .rich, chart.sourceLines.isEmpty, form != .columns {
                 AreaPlot(richFill, x: .value("Date", \.date), yStart: .value("Base", \.low),
                          yEnd: .value("Value", \.value), series: .value("Stretch", \.series))
                     .foregroundStyle(LinearGradient(colors: [Theme.chartFirst.opacity(0.35), Theme.chartFirst.opacity(0.0)],
                                                     startPoint: .top, endPoint: .bottom))
             }
-            LinePlot(chart.visibleMain, x: .value("Date", \.date), y: .value(chart.measure.name, \.value), series: .value("Stretch", \.series))
-                .foregroundStyle(Theme.chartFirst)
-                .lineStyle(StrokeStyle(lineWidth: style == .rich ? 2.5 : Theme.chartLineWidth, lineCap: .round, lineJoin: .round))
-                .shadow(color: style == .rich ? Theme.chartFirst.opacity(0.7) : .clear, radius: style == .rich ? 5 : 0)
+            if form == .columns && chart.sourceLines.isEmpty {
+                let half = barWidth / 2
+                ForEach(chart.visibleMain, id: \.date) { p in
+                    RectangleMark(xStart: .value("Start", p.date.addingTimeInterval(-half)), xEnd: .value("End", p.date.addingTimeInterval(half)),
+                            yStart: .value("Zero", 0), yEnd: .value(chart.measure.name, p.value))
+                        .foregroundStyle(style == .rich
+                            ? AnyShapeStyle(LinearGradient(colors: [Theme.chartFirst, Theme.chartFirst.opacity(0.45)], startPoint: .top, endPoint: .bottom))
+                            : AnyShapeStyle(Theme.chartFirst))
+                        .cornerRadius(barWidthPoints > 6 ? 2 : 0)
+                }
+            } else {
+                LinePlot(chart.visibleMain, x: .value("Date", \.date), y: .value(chart.measure.name, \.value), series: .value("Stretch", \.series))
+                    .foregroundStyle(Theme.chartFirst)
+                    .lineStyle(StrokeStyle(lineWidth: style == .rich ? 2.5 : Theme.chartLineWidth, lineCap: .round, lineJoin: .round))
+                    .shadow(color: style == .rich ? Theme.chartFirst.opacity(0.7) : .clear, radius: style == .rich ? 5 : 0)
+                if form == .dots, chart.sourceLines.isEmpty, chart.visibleMain.count <= 400 {
+                    ForEach(chart.visibleMain, id: \.date) { p in
+                        PointMark(x: .value("Date", p.date), y: .value(chart.measure.name, p.value))
+                            .foregroundStyle(Theme.chartFirst)
+                            .symbolSize(chart.visibleMain.count > 120 ? 12 : 26)
+                    }
+                }
+            }
             ForEach(chart.visibleLines) { line in
                 LinePlot(line.points, x: .value("Date", \.date), y: .value(line.name, \.value), series: .value("Stretch", \.series))
                     .foregroundStyle(line.color)
@@ -145,6 +164,19 @@ struct MeasureChartView: View {
             }
         }
     }
+
+    private var form: ChartForm { chart.measure.chartForm }
+
+    /// A column's width in time: the summary size on show, or for single records a few points' worth.
+    private var barWidth: TimeInterval {
+        let pointsWide = max(plotRect.width, 200)
+        switch chart.resolution {
+        case .summary(let size): return size.seconds * 0.8
+        case .raw: return chart.span / Double(pointsWide) * 3
+        }
+    }
+
+    private var barWidthPoints: CGFloat { CGFloat(barWidth / max(chart.span, 1)) * max(plotRect.width, 200) }
 
     private var showsEnvelope: Bool {
         guard !chart.measure.adds, chart.sourceLines.isEmpty, case .summary = chart.resolution else { return false }

@@ -277,6 +277,7 @@ final class ChartModel {
         }
         if let r = bounds(inView(overlayPoints)) {
             var (a, b) = r
+            if overlay?.adds == true { a = min(a, 0) }
             if b - a < 1e-9 { a -= 1; b += 1 }
             let pad = (b - a) * 0.08
             overlayDomain = (a - pad)...(b + pad)

@@ -203,7 +203,8 @@ struct DashboardTile: View {
     }
     private var isWorkouts: Bool { tile.measureID == Tile.workoutsID }
     private var range: ChartRange { dash.range(for: tile) }
-    private var bars: Bool { isWorkouts || (measure?.adds ?? false) }
+    private var bars: Bool { form == .columns }
+    private var form: ChartForm { isWorkouts ? .columns : measure?.chartForm ?? .line }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -217,7 +218,7 @@ struct DashboardTile: View {
                 Text(unitLine).font(Theme.body).foregroundStyle(Theme.textSecondary).lineLimit(1)
             }
             Text(changeLine).font(Theme.caption).foregroundStyle(Theme.textSecondary).lineLimit(1)
-            TileChart(points: figures?.points ?? [], paired: figures?.pairedPoints ?? [], bars: bars)
+            TileChart(points: figures?.points ?? [], paired: figures?.pairedPoints ?? [], form: form)
                 .frame(maxHeight: .infinity)
                 .padding(.vertical, 4)
             HStack(spacing: 8) {
@@ -396,18 +397,20 @@ private struct TileDropDelegate: DropDelegate {
 
 // MARK: - Small chart
 
-/// A tile's chart: bars for daily totals, a line for readings, two lines for paired readings.
+/// A tile's chart: columns for amounts that add up, a line for readings (marked at each reading when
+/// they're occasional), two lines for paired readings.
 /// No axis labels, three faint horizontal lines.
 struct TileChart: View {
     var points: [ChartPoint]
     var paired: [ChartPoint]
-    var bars: Bool
+    var form: ChartForm
+    private var bars: Bool { form == .columns }
 
     var body: some View {
         Chart {
             if bars {
                 ForEach(points, id: \.date) { p in
-                    BarMark(x: .value("Date", p.date, unit: unit), y: .value("Value", p.value))
+                    BarMark(x: .value("Date", p.date, unit: Self.unit(points)), y: .value("Value", p.value))
                         .foregroundStyle(Theme.chartFirst)
                         .cornerRadius(1.5)
                 }
@@ -415,6 +418,16 @@ struct TileChart: View {
                 LinePlot(points, x: .value("Date", \.date), y: .value("Value", \.value), series: .value("Line", \.series))
                     .foregroundStyle(Theme.chartFirst)
                     .lineStyle(StrokeStyle(lineWidth: Theme.chartLineWidth, lineCap: .round, lineJoin: .round))
+                if form == .dots, points.count <= 60 {
+                    ForEach(points, id: \.date) { p in
+                        PointMark(x: .value("Date", p.date), y: .value("Value", p.value))
+                            .foregroundStyle(Theme.chartFirst).symbolSize(14)
+                    }
+                    ForEach(paired.count <= 60 ? paired : [], id: \.date) { p in
+                        PointMark(x: .value("Date", p.date), y: .value("Value", p.value))
+                            .foregroundStyle(Theme.chartSecond).symbolSize(14)
+                    }
+                }
                 if !paired.isEmpty {
                     LinePlot(paired.map { var q = $0; q.series = 1; return q },
                              x: .value("Date", \.date), y: .value("Value", \.value), series: .value("Line", \.series))
@@ -433,7 +446,7 @@ struct TileChart: View {
     }
 
     /// The bar width: the gap between points.
-    private var unit: Calendar.Component {
+    static func unit(_ points: [ChartPoint]) -> Calendar.Component {
         guard points.count > 1 else { return .day }
         let gap = points[1].date.timeIntervalSince(points[0].date)
         return gap > 20 * 86400 ? .month : gap > 3 * 86400 ? .weekOfYear : .day
