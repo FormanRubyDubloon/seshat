@@ -1,0 +1,168 @@
+import Foundation
+import Observation
+import SwiftUI
+import SeshatCore
+
+/// The dashboard's boards and the tiles of the board on show. Every change is written to the
+/// database as it's made, so the layout is there after a relaunch.
+@MainActor
+@Observable
+final class DashboardModel {
+    private(set) var boards: [Board] = []
+    private(set) var tiles: [Tile] = []
+    var editing = false
+    /// The tile being dragged while editing.
+    var dragging: Int64?
+    /// Bumped when tiles should read their figures again.
+    private(set) var version = 0
+
+    var currentID: Int64? {
+        didSet {
+            UserDefaults.standard.set(currentID.map { Int($0) }, forKey: "dashboardBoard")
+            loadTiles()
+        }
+    }
+
+    var current: Board? { boards.first { $0.id == currentID } }
+
+    @ObservationIgnored private let database: AppDatabase
+    /// Every source, most records first, for the board's Sources menu.
+    private(set) var sources: [(id: Int64, name: String)] = []
+
+    init(database: AppDatabase) {
+        self.database = database
+        reload()
+    }
+
+    /// Reads boards again, making the starting boards if there are none yet.
+    func reload() {
+        try? database.pool.write { try Boards.createStartingBoards($0) }
+        boards = (try? database.pool.read { try Boards.all($0) }) ?? []
+        sources = (try? database.pool.read { try Boards.sources($0) }) ?? []
+        let saved = (UserDefaults.standard.object(forKey: "dashboardBoard") as? Int).map(Int64.init)
+        let pick = boards.first { $0.id == (currentID ?? saved) }?.id ?? boards.first?.id
+        if pick != currentID { currentID = pick } else { loadTiles() }
+        version += 1
+    }
+
+    private func loadTiles() {
+        guard let id = currentID else { tiles = []; return }
+        tiles = (try? database.pool.read { try Boards.tiles(board: id, $0) }) ?? []
+    }
+
+    private func write(_ change: (DatabaseConnection) throws -> Void) {
+        do { try database.pool.write(change) } catch { NSLog("Seshat dashboard: \(error)") }
+    }
+
+    // MARK: Boards
+
+    /// Adds a board and shows it. Returns its id so the caller can offer a rename.
+    @discardableResult
+    func addBoard() -> Int64? {
+        var id: Int64?
+        let taken = Set(boards.map(\.name))
+        var name = "New Board", n = 2
+        while taken.contains(name) { name = "New Board \(n)"; n += 1 }
+        write { id = try Boards.addBoard(named: name, $0) }
+        boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+        currentID = id
+        return id
+    }
+
+    func rename(_ board: Int64, to name: String) {
+        write { try Boards.rename(board: board, to: name, $0) }
+        boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+    }
+
+    func remove(_ board: Int64) {
+        guard boards.count > 1 else { return }
+        let index = boards.firstIndex { $0.id == board } ?? 0
+        write { try Boards.remove(board: board, $0) }
+        boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+        if currentID == board { currentID = boards[max(0, min(index, boards.count - 1))].id }
+    }
+
+    func move(_ board: Int64, by offset: Int) {
+        guard let i = boards.firstIndex(where: { $0.id == board }) else { return }
+        write { try Boards.move(board: board, to: i + offset, $0) }
+        boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+    }
+
+    var range: ChartRange {
+        get { current.flatMap { ChartRange(rawValue: $0.range) } ?? .month }
+        set {
+            guard let id = currentID else { return }
+            write { try Boards.setRange(board: id, newValue.rawValue, $0) }
+            boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+        }
+    }
+
+    var sourceID: Int64? {
+        get { current?.sourceID }
+        set {
+            guard let id = currentID else { return }
+            write { try Boards.setSource(board: id, newValue, $0) }
+            boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+        }
+    }
+
+    var sourceLabel: String {
+        guard let id = sourceID else { return "Sources: Merged" }
+        return "Sources: " + (sources.first { $0.id == id }?.name ?? "One Source")
+    }
+
+    // MARK: Tiles
+
+    func add(measureID: Int64, to board: Int64? = nil) {
+        guard let target = board ?? currentID else { return }
+        write { try Boards.append(measureID: measureID, to: target, $0) }
+        if target == currentID { loadTiles() }
+    }
+
+    func remove(tile: Int64) {
+        write { try Boards.remove(tile: tile, $0) }
+        loadTiles()
+    }
+
+    func resize(_ tile: Tile) {
+        let (w, h) = tile.nextSize
+        write { try Boards.resize(tile: tile.id, width: w, height: h, $0) }
+        loadTiles()
+    }
+
+    func pin(_ tile: Tile, _ range: ChartRange?) {
+        write { try Boards.pin(tile: tile.id, range: range?.rawValue, $0) }
+        loadTiles()
+    }
+
+    /// While dragging: puts the dragged tile where `target` is, and the others make room.
+    func moveDragged(onto target: Int64) {
+        guard let d = dragging, d != target,
+              let from = tiles.firstIndex(where: { $0.id == d }),
+              let to = tiles.firstIndex(where: { $0.id == target }) else { return }
+        var t = tiles
+        let item = t.remove(at: from)
+        t.insert(item, at: to)
+        tiles = t
+        let ids = t.map(\.id)
+        write { try Boards.setOrder(ids, $0) }
+    }
+
+    /// The range a tile shows: its pinned range, or the board's.
+    func range(for tile: Tile) -> ChartRange {
+        tile.pinnedRange.flatMap(ChartRange.init(rawValue:)) ?? range
+    }
+}
+
+extension ChartRange {
+    /// For the pinned label: "1 Year", "30 Days".
+    var longName: String {
+        switch self {
+        case .week: "7 Days"
+        case .month: "30 Days"
+        case .quarter: "90 Days"
+        case .year: "1 Year"
+        case .all: "All Time"
+        }
+    }
+}

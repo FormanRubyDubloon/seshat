@@ -1,0 +1,101 @@
+import Foundation
+import SeshatCore
+
+// Command-line import, for timing the import on real data without the app.
+//
+//   swift run -c release seshat-import <export.zip or folder> [--db path] [--fresh] [--resume] [--cancel-after seconds]
+
+var args = Array(CommandLine.arguments.dropFirst())
+guard let input = args.first else {
+    print("usage: seshat-import <export.zip|folder> [--db path] [--fresh] [--resume] [--cancel-after seconds]")
+    exit(2)
+}
+var dbURL = try AppDatabase.defaultURL()
+if let i = args.firstIndex(of: "--db"), i + 1 < args.count { dbURL = URL(fileURLWithPath: args[i + 1]) }
+if args.contains("--fresh") {
+    for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: dbURL.path + suffix) }
+}
+
+let database = try AppDatabase(url: dbURL)
+
+// `seshat-import merge [--db path]`: re-merge and print the days worth checking.
+if input == "merge" {
+    for m in MergedMeasure.allCases {
+        let t = Date()
+        try Merger.merge(m, in: database)
+        print("\(m.title): merged in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+        for p in try Merger.priorities(m, in: database) {
+            print("  \(p.position + 1). \(p.name) [\(p.kind)] \(p.recordCount) records\(p.used ? "" : " (not used)")")
+        }
+        for d in try MergeCheck.suggestedDays(m, in: database) {
+            print("  \(d.day): \(String(format: "%.1f", d.value)) from \(d.sources) sources")
+        }
+    }
+    exit(0)
+}
+// `seshat-import summarize [--db path]`: rebuild chart summaries and time a few chart reads.
+if input == "summarize" {
+    var t = Date()
+    try database.pool.write { db in try Summaries.buildAll(db) }
+    print("Summaries built in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+    let rows = try database.pool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM summaries") ?? 0 }
+    print("  \(rows) summary rows")
+    if let hr = try MeasureListItem.find(identifier: "HKQuantityTypeIdentifierHeartRate", in: database) {
+        try database.pool.read { db in
+            guard let (a, b) = try ChartData.extent(measureID: hr.id, in: db) else { return }
+            for res in [ChartResolution.summary(.month), .summary(.week), .summary(.day), .summary(.hour), .raw] {
+                let span: TimeInterval = switch res { case .raw: 86400; case .summary(.hour): 30 * 86400; case .summary(.day): 365 * 86400; default: b.timeIntervalSince(a) }
+                t = Date()
+                let pts = try ChartData.points(hr, sourceID: 0, resolution: res, from: b.addingTimeInterval(-span), to: b, in: db)
+                print("  heart rate \(res) over \(Int(span / 86400)) days: \(pts.count) points in \(String(format: "%.1f", Date().timeIntervalSince(t) * 1000)) ms")
+            }
+            t = Date()
+            let s = try MeasureStats.load(hr, from: b.addingTimeInterval(-90 * 86400), to: b, in: db)
+            print("  stats in \(String(format: "%.1f", Date().timeIntervalSince(t) * 1000)) ms: avg \(s.average ?? 0), usual \(s.usualLow ?? 0)-\(s.usualHigh ?? 0), trend \(s.trendPerMonth ?? 0)/month, latest \(s.latest.map { "\($0.value)" } ?? "-")")
+        }
+    }
+    exit(0)
+}
+let importer = HealthImporter(database: database)
+let started = Date()
+
+let ticker = DispatchSource.makeTimerSource(queue: .global())
+ticker.schedule(deadline: .now() + 2, repeating: 2)
+ticker.setEventHandler {
+    let s = importer.progress.snapshot
+    let stages = ImportStage.allCases.map { "\($0)=\(s.stages[$0]!.rawValue)" }.joined(separator: " ")
+    print(String(format: "%5.0fs %5.1f%%  read %d  added %d  held %d  measures %d  sources %d  routes %d/%d  year %@  [%@]",
+                 Date().timeIntervalSince(started), s.fraction * 100, s.recordsRead, s.recordsAdded, s.recordsHeld,
+                 s.measuresFound, s.sourcesFound, s.routesDone, s.routesTotal, s.currentYear.map(String.init) ?? "-", stages))
+}
+ticker.resume()
+if let i = args.firstIndex(of: "--cancel-after"), i + 1 < args.count, let secs = Double(args[i + 1]) {
+    DispatchQueue.global().asyncAfter(deadline: .now() + secs) {
+        print("Cancelling")
+        importer.progress.cancel()
+    }
+}
+
+do {
+    var resumeID: Int64?
+    if args.contains("--resume"), let row = try HealthImporter.interruptedImport(in: database) {
+        print("Carrying on import \(row.id) from record \(row.checkpoint)")
+        resumeID = row.id
+    }
+    let result = try importer.run(url: URL(fileURLWithPath: input), resuming: resumeID)
+    ticker.cancel()
+    print("""
+    Finished in \(String(format: "%.1f", Date().timeIntervalSince(started))) s
+      records read \(result.records_read), added \(result.records_added), already held \(result.records_held)
+      workouts added \(result.workouts_added), routes added \(result.routes_added), ECGs added \(result.ecgs_added)
+      skipped: \(result.skippedItems.map { $0.what + ($0.count.map { " (\($0))" } ?? "") })
+      database \(dbURL.path)
+    """)
+} catch is CancellationError {
+    ticker.cancel()
+    print("Cancelled; removed this import in \(String(format: "%.1f", Date().timeIntervalSince(started))) s total")
+} catch {
+    ticker.cancel()
+    print("Import failed: \(error.localizedDescription)")
+    exit(1)
+}

@@ -1,0 +1,395 @@
+import SwiftUI
+import Charts
+import AppKit
+import SeshatCore
+
+/// How the chart is drawn. "Rich" is the chart-styling test: heavier line, a fill, and a glow.
+enum ChartStyle: String, CaseIterable, Identifiable {
+    case standard, rich
+    var id: String { rawValue }
+    var title: String { self == .standard ? "Standard" : "Rich (styling test)" }
+}
+
+/// The measure screen's chart: events lane, the plot, the legend and the all-history strip.
+struct MeasureChartView: View {
+    @Bindable var chart: ChartModel
+    var style: ChartStyle
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var plotRect: CGRect = .zero
+    @State private var hovering: CGPoint?
+    @State private var dragLast: CGFloat?
+    @State private var pinchLast: CGFloat?
+    @State private var scroll = ScrollMonitor()
+
+    /// The rich style's fill: each point reaching down to the floor of the chart.
+    private var richFill: [ChartPoint] {
+        let floor = chart.yDomain.lowerBound
+        // Its own series numbers, so Swift Charts doesn't join it with the highs-and-lows band.
+        return chart.visibleMain.map { var p = $0; p.low = floor; p.series += 500_000; return p }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            EventsLane(events: chart.events, domain: chart.domain)
+                .frame(height: 22)
+                .padding(.leading, plotRect.minX)
+                .frame(width: plotRect.maxX > 0 ? plotRect.maxX : nil, alignment: .leading)
+            plot
+                .frame(height: 300)
+            legend
+        }
+        .onAppear {
+            chart.reduceMotion = reduceMotion
+            scroll.install { event in handleScroll(event) }
+        }
+        .onDisappear { scroll.remove() }
+        .onChange(of: reduceMotion) { chart.reduceMotion = reduceMotion }
+    }
+
+    // MARK: Plot
+
+    private var plot: some View {
+        Chart {
+            if chart.sourceLines.isEmpty, let s = chart.stats, let lo = s.usualLow, let hi = s.usualHigh {
+                RectangleMark(xStart: .value("Start", chart.domain.lowerBound), xEnd: .value("End", chart.domain.upperBound),
+                              yStart: .value("Usual low", lo), yEnd: .value("Usual high", hi))
+                    .foregroundStyle(Theme.chartFirst.opacity(Theme.chartBandOpacity))
+            }
+            if showsEnvelope {
+                AreaPlot(chart.visibleMain, x: .value("Date", \.date), yStart: .value("Low", \.low), yEnd: .value("High", \.high),
+                         series: .value("Stretch", \.series))
+                    .foregroundStyle(Theme.textSecondary.opacity(0.11))
+            }
+            if style == .rich, chart.sourceLines.isEmpty {
+                AreaPlot(richFill, x: .value("Date", \.date), yStart: .value("Base", \.low),
+                         yEnd: .value("Value", \.value), series: .value("Stretch", \.series))
+                    .foregroundStyle(LinearGradient(colors: [Theme.chartFirst.opacity(0.35), Theme.chartFirst.opacity(0.0)],
+                                                    startPoint: .top, endPoint: .bottom))
+            }
+            LinePlot(chart.visibleMain, x: .value("Date", \.date), y: .value(chart.measure.name, \.value), series: .value("Stretch", \.series))
+                .foregroundStyle(Theme.chartFirst)
+                .lineStyle(StrokeStyle(lineWidth: style == .rich ? 2.5 : Theme.chartLineWidth, lineCap: .round, lineJoin: .round))
+                .shadow(color: style == .rich ? Theme.chartFirst.opacity(0.7) : .clear, radius: style == .rich ? 5 : 0)
+            ForEach(chart.visibleLines) { line in
+                LinePlot(line.points, x: .value("Date", \.date), y: .value(line.name, \.value), series: .value("Stretch", \.series))
+                    .foregroundStyle(line.color)
+                    .lineStyle(StrokeStyle(lineWidth: Theme.chartLineWidth, lineCap: .round, lineJoin: .round))
+            }
+            if chart.overlay != nil {
+                LinePlot(chart.visibleOverlay, x: .value("Date", \.date), y: .value("Overlay", \.value), series: .value("Stretch", \.series))
+                    .foregroundStyle(Theme.chartSecond)
+                    .lineStyle(StrokeStyle(lineWidth: Theme.chartLineWidth, lineCap: .round, lineJoin: .round, dash: [6, 5]))
+            }
+            if let p = pointerPoint {
+                RuleMark(x: .value("Pointer", p.0.date))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+                PointMark(x: .value("Pointer", p.0.date), y: .value("Value", p.0.value))
+                    .foregroundStyle(Theme.chartFirst)
+                    .symbolSize(40)
+            }
+        }
+        .chartXScale(domain: chart.domain)
+        .chartYScale(domain: chart.yDomain)
+        .chartYAxis {
+            AxisMarks(position: .trailing) { value in
+                AxisGridLine()
+                AxisValueLabel {
+                    if let y = value.as(Double.self) {
+                        Text(Format.number(y, unit: chart.measure.displayUnit)).frame(width: 44, alignment: .leading)
+                    }
+                }
+            }
+            if chart.overlay != nil {
+                AxisMarks(position: .leading, values: overlayTicks) { value in
+                    AxisValueLabel {
+                        if let y = value.as(Double.self) {
+                            Text(Format.number(chart.overlayValue(atMain: y), unit: chart.overlay?.displayUnit ?? ""))
+                                .foregroundStyle(Theme.chartSecond)
+                                .frame(width: 44, alignment: .trailing)
+                        }
+                    }
+                }
+            }
+        }
+        .chartPlotStyle { $0.clipped() }
+        .chartLegend(.hidden)
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                let frame = proxy.plotFrame.map { geo[$0] } ?? .zero
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let p):
+                            hovering = p
+                            chart.pointer = proxy.value(atX: p.x - frame.minX, as: Date.self)
+                        case .ended:
+                            hovering = nil
+                            chart.pointer = nil
+                        }
+                    }
+                    .gesture(dragGesture(width: frame.width))
+                    .simultaneousGesture(pinchGesture(frame: frame))
+                    .onAppear { updatePlot(frame) }
+                    .onChange(of: frame) { updatePlot(frame) }
+                if let p = pointerPoint, let x = proxy.position(forX: p.0.date) {
+                    let px = frame.minX + x
+                    let onLeft = px > frame.minX + frame.width * 0.62
+                    callout(p.0, source: p.1)
+                        .fixedSize()
+                        .frame(width: 1, alignment: onLeft ? .trailing : .leading)
+                        .offset(x: onLeft ? px - 11 : px + 10, y: frame.minY + 8)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    private var showsEnvelope: Bool {
+        guard !chart.measure.adds, chart.sourceLines.isEmpty, case .summary = chart.resolution else { return false }
+        return true
+    }
+
+    private var pointerPoint: (ChartPoint, String?)? {
+        guard let d = chart.pointer else { return nil }
+        return chart.nearest(to: d)
+    }
+
+    private var overlayTicks: [Double] {
+        let d = chart.yDomain
+        return (0...4).map { d.lowerBound + (d.upperBound - d.lowerBound) * Double($0) / 4 }
+    }
+
+    private func updatePlot(_ frame: CGRect) {
+        let rounded = frame.integral
+        if plotRect != rounded { plotRect = rounded }
+        if abs(chart.plotWidth - rounded.width) >= 1 { chart.plotWidth = rounded.width }
+    }
+
+    private func callout(_ p: ChartPoint, source: String?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(Format.pointDate(p.date, chart.resolution)).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+            Text(Format.value(p.value, chart.measure, chart.resolution)).font(.system(size: 15, weight: .semibold)).monospacedDigit()
+            if let source, chart.measure.sourceCount > 1 {
+                Text(source).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+            }
+            if let over = chart.overlay, let o = chart.nearestOverlay(to: p.date) {
+                Text("\(over.name): \(Format.value(o.value, over, chart.resolution))")
+                    .font(Theme.caption).foregroundStyle(Theme.chartSecond)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line))
+        .shadow(color: .black.opacity(0.18), radius: 7, y: 4)
+    }
+
+    // MARK: Gestures
+
+    private func dragGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 2)
+            .onChanged { v in
+                let last = dragLast ?? 0
+                chart.pan(by: -Double(v.translation.width - last) / Double(max(width, 1)))
+                dragLast = v.translation.width
+            }
+            .onEnded { _ in dragLast = nil }
+    }
+
+    private func pinchGesture(frame: CGRect) -> some Gesture {
+        MagnifyGesture()
+            .onChanged { v in
+                let last = pinchLast ?? 1
+                let anchor = Double((v.startLocation.x - frame.minX) / max(frame.width, 1))
+                chart.zoom(by: Double(v.magnification / last), anchor: min(max(anchor, 0), 1))
+                pinchLast = v.magnification
+            }
+            .onEnded { _ in pinchLast = nil }
+    }
+
+    /// Scrolling over the chart zooms (up and down) and pans (left and right), instead of scrolling the page.
+    private func handleScroll(_ e: NSEvent) -> Bool {
+        guard let h = hovering, plotRect.width > 0 else { return false }
+        let precise = e.hasPreciseScrollingDeltas
+        let dy = Double(e.scrollingDeltaY) * (precise ? 1 : 10)
+        let dx = Double(e.scrollingDeltaX) * (precise ? 1 : 10)
+        let anchor = min(max(Double((h.x - plotRect.minX) / plotRect.width), 0), 1)
+        if abs(dy) > abs(dx) {
+            chart.zoom(by: exp(dy * 0.006), anchor: anchor)
+        } else if dx != 0 {
+            chart.pan(by: -dx / Double(plotRect.width))
+        }
+        return true
+    }
+
+    // MARK: Legend and history strip
+
+    private var legend: some View {
+        HStack(spacing: 16) {
+            if chart.sourceLines.isEmpty {
+                legendDot(Theme.chartFirst, chart.measure.name)
+                if chart.stats?.usualLow != nil {
+                    legendSwatch(Theme.chartFirst.opacity(0.3), "Usual Range")
+                }
+                if showsEnvelope { legendSwatch(Theme.textSecondary.opacity(0.3), "Highs and Lows") }
+            } else {
+                ForEach(chart.sourceLines) { legendDot($0.color, $0.name) }
+            }
+            if let over = chart.overlay {
+                HStack(spacing: 6) {
+                    Path { p in p.move(to: CGPoint(x: 0, y: 1)); p.addLine(to: CGPoint(x: 16, y: 1)) }
+                        .stroke(Theme.chartSecond, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
+                        .frame(width: 16, height: 2)
+                    Text("\(over.name) (overlay)")
+                }
+            }
+            Spacer(minLength: 8)
+            Text(Format.resolutionLabel(chart.resolution, chart.measure)).foregroundStyle(Theme.textSecondary)
+            Text("All history").foregroundStyle(Theme.textSecondary)
+            HistoryStrip(chart: chart).frame(width: 320, height: 22)
+        }
+        .font(Theme.caption)
+    }
+
+    private func legendDot(_ c: Color, _ label: String) -> some View {
+        HStack(spacing: 6) { Circle().fill(c).frame(width: 9, height: 9); Text(label).lineLimit(1) }
+    }
+
+    private func legendSwatch(_ c: Color, _ label: String) -> some View {
+        HStack(spacing: 6) { RoundedRectangle(cornerRadius: 2).fill(c).frame(width: 9, height: 9); Text(label) }
+    }
+}
+
+/// A small chart of all history, with the part in view outlined. Click or drag to move the view.
+struct HistoryStrip: View {
+    var chart: ChartModel
+
+    var body: some View {
+        GeometryReader { geo in
+            let full = chart.extent
+            let fullSpan = full.upperBound.timeIntervalSince(full.lowerBound)
+            let x0 = CGFloat(chart.domain.lowerBound.timeIntervalSince(full.lowerBound) / fullSpan) * geo.size.width
+            let x1 = CGFloat(chart.domain.upperBound.timeIntervalSince(full.lowerBound) / fullSpan) * geo.size.width
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 6).fill(Theme.fill)
+                Chart {
+                    LinePlot(chart.history, x: .value("Date", \.date), y: .value("Value", \.value))
+                        .foregroundStyle(Theme.textSecondary.opacity(0.7))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                }
+                .chartXScale(domain: full)
+                .chartXAxis(.hidden).chartYAxis(.hidden).chartLegend(.hidden)
+                .padding(.vertical, 3)
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(Theme.chartFirst, lineWidth: 2)
+                    .frame(width: max(8, min(x1, geo.size.width) - max(x0, 0)), height: geo.size.height)
+                    .offset(x: max(0, min(x0, geo.size.width - 8)))
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                let f = min(max(v.location.x / geo.size.width, 0), 1)
+                chart.centre(on: full.lowerBound.addingTimeInterval(fullSpan * Double(f)))
+            })
+        }
+        .accessibilityLabel("All history. Click or drag to move the chart.")
+    }
+}
+
+/// Events above the chart, at the same scale. Labels where there's room, ticks where there isn't.
+struct EventsLane: View {
+    var events: [ChartEvent]
+    var domain: ClosedRange<Date>
+
+    var body: some View {
+        Canvas { ctx, size in
+            let span = domain.upperBound.timeIntervalSince(domain.lowerBound)
+            guard span > 0 else { return }
+            func x(_ d: Date) -> CGFloat { CGFloat(d.timeIntervalSince(domain.lowerBound) / span) * size.width }
+            let visible = events.filter { $0.end >= domain.lowerBound && $0.start <= domain.upperBound }
+            if visible.count > 30 {
+                for e in visible {
+                    let a = x(e.start), b = max(a + 1.5, x(e.end))
+                    ctx.fill(Path(CGRect(x: a, y: 6, width: b - a, height: 10)), with: .color(Theme.textSecondary.opacity(0.3)))
+                }
+                return
+            }
+            var nextFree: CGFloat = -.infinity
+            for e in visible {
+                let a = max(0, x(e.start))
+                let text = ctx.resolve(Text(e.label).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.text))
+                let w = text.measure(in: size).width + 16
+                if a >= nextFree, a + w <= size.width + 40 {
+                    let rect = CGRect(x: a, y: 1, width: w, height: 20)
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: 10), with: .color(Theme.fill))
+                    ctx.draw(text, at: CGPoint(x: rect.midX, y: rect.midY))
+                    nextFree = rect.maxX + 6
+                } else {
+                    let b = max(a + 1.5, x(e.end))
+                    ctx.fill(Path(CGRect(x: a, y: 6, width: b - a, height: 10)), with: .color(Theme.textSecondary.opacity(0.45)))
+                }
+            }
+        }
+        .accessibilityLabel("\(events.count) workouts in view")
+    }
+}
+
+/// Watches scroll-wheel events in the window and hands them to the chart under the pointer.
+@MainActor
+final class ScrollMonitor {
+    private var token: Any?
+
+    func install(_ handler: @escaping (NSEvent) -> Bool) {
+        remove()
+        token = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { e in
+            MainActor.assumeIsolated { handler(e) } ? nil : e
+        }
+    }
+
+    func remove() {
+        if let token { NSEvent.removeMonitor(token) }
+        token = nil
+    }
+}
+
+extension Format {
+    /// "83", "9,480", "7h 12m", "4.6"
+    static func number(_ v: Double, unit: String) -> String {
+        if unit == "h" {
+            let m = Int((v * 60).rounded())
+            return "\(m / 60)h \(String(format: "%02d", m % 60))m"
+        }
+        if v == 0 { return "0" }
+        if abs(v) >= 20 { return Int(v.rounded()).formatted() }
+        if abs(v) >= 1 { return String(format: "%.1f", v) }
+        return String(format: "%.2f", v)
+    }
+
+    static func value(_ v: Double, _ m: MeasureListItem, _ r: ChartResolution) -> String {
+        let n = number(v, unit: m.displayUnit)
+        if m.displayUnit == "h" || m.displayUnit.isEmpty { return n }
+        return "\(n) \(m.displayUnit)"
+    }
+
+    static func pointDate(_ d: Date, _ r: ChartResolution) -> String {
+        switch r {
+        case .raw: return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
+        case .summary(.hour): return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year().hour())
+        case .summary(.day): return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year())
+        case .summary(.week):
+            let start = Merger.calendar.dateInterval(of: .weekOfYear, for: d)?.start ?? d
+            return "Week of " + start.formatted(.dateTime.day().month(.abbreviated).year())
+        case .summary(.month): return d.formatted(.dateTime.month(.wide).year())
+        }
+    }
+
+    /// What each point on the line is, such as "Each point: a week's daily average".
+    static func resolutionLabel(_ r: ChartResolution, _ m: MeasureListItem) -> String {
+        switch r {
+        case .raw: return "Each point: one record"
+        case .summary(.hour): return m.adds ? "Each point: an hour's total" : "Each point: an hour's average"
+        case .summary(.day): return m.adds ? "Each point: a day's total" : "Each point: a day's average"
+        case .summary(let s): return m.adds ? "Each point: a \(s.rawValue)'s daily average" : "Each point: a \(s.rawValue)'s average"
+        }
+    }
+}

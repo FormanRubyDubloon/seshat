@@ -1,0 +1,259 @@
+import Foundation
+import Observation
+import SeshatCore
+
+enum SidebarItem: String, Hashable, CaseIterable, Identifiable {
+    case home, dashboard, explorer, experiments, logEntry, connections, settings
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .home: "Home"
+        case .dashboard: "Dashboard"
+        case .explorer: "Explorer"
+        case .experiments: "Experiments"
+        case .logEntry: "Log Entry"
+        case .connections: "Connections"
+        case .settings: "Settings"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .home: "house"
+        case .dashboard: "square.grid.2x2"
+        case .explorer: "magnifyingglass"
+        case .experiments: "flask"
+        case .logEntry: "plus.circle"
+        case .connections: "link"
+        case .settings: "slider.horizontal.3"
+        }
+    }
+
+    /// Out of the prototype's scope: shown, but disabled.
+    var isEnabled: Bool { ![.home, .experiments, .logEntry].contains(self) }
+}
+
+enum ConnectionItem: String, Hashable, CaseIterable, Identifiable {
+    case appleHealth, feed, devices, environment, dna, aiProvider
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .appleHealth: "Apple Health import"
+        case .feed: "Ongoing feed"
+        case .devices: "Devices and services"
+        case .environment: "Environment"
+        case .dna: "DNA file"
+        case .aiProvider: "AI provider"
+        }
+    }
+    var isEnabled: Bool { self == .appleHealth || self == .feed }
+}
+
+/// The state of the Apple Health import, as the import screens show it.
+enum ImportPhase: Equatable {
+    case empty(message: String?)
+    case running
+    case finished
+}
+
+enum SettingsItem: String, Hashable, CaseIterable, Identifiable {
+    case priorities, check, deviceGroups, places, privacy, backup
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .priorities: "Sources and priorities"
+        case .check: "Check against Apple Health"
+        case .deviceGroups: "Device groups"
+        case .places: "Places"
+        case .privacy: "Privacy"
+        case .backup: "iCloud backup"
+        }
+    }
+    var isEnabled: Bool { self == .priorities || self == .check }
+}
+
+@MainActor
+@Observable
+final class AppModel {
+    var sidebar: SidebarItem? = .connections
+    var connection: ConnectionItem? = .appleHealth
+    var settingsItem: SettingsItem? = .priorities
+    /// The measure chosen on both merge screens, so switching between them keeps it.
+    var mergeMeasure: MergedMeasure = .steps
+    /// Bumped whenever a merge finishes, so screens reload.
+    var mergeVersion = 0 { didSet { loadMeasures() } }
+
+    /// Every measure with data, most records first.
+    var measures: [MeasureListItem] = []
+    /// The Explorer's navigation: the list, then any measure pushed on top.
+    var explorerPath: [MeasureListItem] = []
+    /// The dashboard's navigation: the boards, then any measure opened from a tile.
+    var dashboardPath: [MeasureListItem] = []
+    /// Boards and tiles, once there's data.
+    var dashboard: DashboardModel?
+    /// The ongoing feed, once there's an import for it to join on to.
+    var feed: FeedModel?
+    /// The measure screen on show, if any. The chart benchmark drives it.
+    var currentChart: ChartModel?
+    var chartStyle: ChartStyle = ChartStyle(rawValue: UserDefaults.standard.string(forKey: "chartStyle") ?? "") ?? .standard {
+        didSet { UserDefaults.standard.set(chartStyle.rawValue, forKey: "chartStyle") }
+    }
+
+    var phase: ImportPhase = .empty(message: nil)
+    var snapshot = ImportSnapshot()
+    var summary: ImportSummary?
+    /// An import left running when the app last quit.
+    var interrupted: ImportRecord?
+    var startupError: String?
+
+    private(set) var database: AppDatabase?
+    @ObservationIgnored private var importer: HealthImporter?
+    @ObservationIgnored private var timer: Timer?
+
+    init() {
+        _ = DashboardBench.launched
+        do {
+            let db = try AppDatabase(url: try AppDatabase.defaultURL())
+            database = db
+            interrupted = try HealthImporter.interruptedImport(in: db)
+            summary = try ImportSummary.load(db)
+            measures = (try? MeasureListItem.all(in: db)) ?? []
+            if summary != nil {
+                phase = .finished
+                sidebar = .dashboard
+                dashboard = DashboardModel(database: db)
+                DashboardBench.dash = dashboard
+                startFeed(db)
+            }
+        } catch {
+            startupError = error.localizedDescription
+        }
+        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self) }
+        // For testing: `Seshat --import <path>` starts an import straight away.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--import"), i + 1 < args.count, interrupted == nil {
+            let url = URL(fileURLWithPath: args[i + 1])
+            DispatchQueue.main.async { self.importFile(url) }
+        }
+    }
+
+    private func startFeed(_ db: AppDatabase) {
+        feed = FeedModel(database: db) { [weak self] in
+            guard let self else { return }
+            self.summary = try? ImportSummary.load(db)
+            self.mergeVersion += 1
+            self.dashboard?.reload()
+        }
+    }
+
+    var hasData: Bool { summary != nil && phase != .running }
+
+    func loadMeasures() {
+        measures = database.flatMap { try? MeasureListItem.all(in: $0) } ?? []
+        explorerPath = explorerPath.compactMap { item in measures.first { $0.id == item.id } }
+        dashboardPath = dashboardPath.compactMap { item in measures.first { $0.id == item.id } }
+    }
+
+    /// Opens a measure's screen, from anywhere.
+    func open(_ measure: MeasureListItem) {
+        sidebar = .explorer
+        explorerPath = [measure]
+    }
+
+    // MARK: Import
+
+    /// Checks a dropped or chosen file, then starts the import or shows what's wrong.
+    func importFile(_ url: URL) {
+        guard phase != .running else { return }
+        do {
+            try HealthImporter.validate(url)
+        } catch {
+            phase = .empty(message: error.localizedDescription)
+            sidebar = .connections
+            connection = .appleHealth
+            return
+        }
+        start(url: url, resuming: nil)
+    }
+
+    func resumeInterrupted() {
+        guard let row = interrupted else { return }
+        interrupted = nil
+        start(url: URL(fileURLWithPath: row.file_path), resuming: row.id)
+    }
+
+    func discardInterrupted() {
+        guard let row = interrupted, let database else { return }
+        interrupted = nil
+        try? HealthImporter.discard(importID: row.id, in: database)
+        summary = try? ImportSummary.load(database)
+        phase = summary == nil ? .empty(message: nil) : .finished
+    }
+
+    func cancelImport() {
+        importer?.progress.cancel()
+    }
+
+    private func start(url: URL, resuming: Int64?) {
+        guard let database else { return }
+        let importer = HealthImporter(database: database)
+        self.importer = importer
+        snapshot = importer.progress.snapshot
+        phase = .running
+        sidebar = .connections
+        connection = .appleHealth
+
+        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let importer = self.importer else { return }
+                self.snapshot = importer.progress.snapshot
+            }
+        }
+
+        let thread = Thread { [weak self] in
+            var failure: String?
+            var cancelled = false
+            do {
+                try importer.run(url: url, resuming: resuming)
+            } catch is CancellationError {
+                cancelled = true
+            } catch {
+                failure = error.localizedDescription
+            }
+            let message = failure
+            let wasCancelled = cancelled
+            DispatchQueue.main.async {
+                self?.importEnded(failure: message, cancelled: wasCancelled)
+            }
+        }
+        thread.name = "Seshat import"
+        thread.qualityOfService = .userInitiated
+        thread.start()
+    }
+
+    private func importEnded(failure: String?, cancelled: Bool) {
+        timer?.invalidate()
+        timer = nil
+        if let importer { snapshot = importer.progress.snapshot }
+        importer = nil
+        mergeVersion += 1
+        summary = database.flatMap { try? ImportSummary.load($0) }
+        if summary != nil, let database {
+            if let dashboard { dashboard.reload() } else { dashboard = DashboardModel(database: database) }
+            if let feed { feed.reload() } else { startFeed(database) }
+        }
+        if let failure {
+            phase = .empty(message: failure)
+        } else if cancelled || summary == nil {
+            phase = summary == nil ? .empty(message: nil) : .finished
+        } else {
+            phase = .finished
+        }
+    }
+
+    /// "Import a Newer Export": back to the drop area, keeping what's held.
+    func chooseNewerExport() {
+        phase = .empty(message: nil)
+    }
+}

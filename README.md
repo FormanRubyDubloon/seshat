@@ -1,0 +1,86 @@
+# Seshat
+
+A Mac app that brings Apple Health data together and charts it. See `handoff.md` for the prototype brief and `intent.md` for the product.
+
+## Layout
+
+| Folder | What |
+|---|---|
+| `SeshatKit/` | Swift package: `SeshatCore` (database, import, queries), the `seshat-import` command-line tool, and tests |
+| `App/` | The Mac app (`Seshat.xcodeproj`), SwiftUI, using `SeshatCore` |
+| `data/` | Your Apple Health export. Ignored by git |
+
+## Run
+
+Open `App/Seshat.xcodeproj` in Xcode and run. Use the Release scheme setting (Product › Scheme › Edit Scheme › Run › Build Configuration) when timing imports; a Debug build imports about four times slower.
+
+The database lives at `~/Library/Application Support/Seshat/seshat.sqlite`. Delete it to start from nothing.
+
+Command-line import, for timing without the app:
+
+```bash
+cd SeshatKit && swift run -c release seshat-import ../data/export.zip --db /tmp/seshat-test.sqlite --fresh
+```
+
+Options: `--resume` carries on an interrupted import, `--cancel-after <seconds>` tests cancelling.
+
+Tests: `cd SeshatKit && swift test`.
+
+Chart benchmark: `App/build/Build/Products/Release/Seshat.app/Contents/MacOS/Seshat --bench-chart <output file>` opens heart rate and times zooming and panning, alone and with an overlay. `--shots <folder>` saves pictures of the measure screen, `--dash-shots <folder>` of the dashboard, and `--feed-shots <folder>` of the Ongoing feed screen, and `--bench-dashboard <file>` times the dashboard from launch until every tile has its figures.
+
+## Step 1 results (M1 Pro, the 190 MB zip / 2.0 GB export.xml)
+
+- Full import: 15 to 18 seconds for a 2 GB export of about 4.6 million records, with workouts, routes and ECGs.
+- Same export again: 0 records added; every record is recognised as already held.
+- Records that repeat another exactly (same measure, source, start, end and value) are stored once; an independent count over export.xml agrees.
+- An import stopped partway (process killed) carries on from its last committed batch and ends with exactly the same records as a clean run.
+- Cancelling removes everything that import added, in about 4 seconds, and keeps earlier imports.
+
+## Decisions
+
+- **SQLite through GRDB: confirmed.** GRDB handles the schema, migrations and reads. The one hot path, inserting records, binds values straight through SQLite's C API on a statement GRDB prepared. Inserts are not the bottleneck: parsing and inserting overlap, and the whole import is close to the time it takes just to decompress and scan the file (about 8 s).
+- **Nothing is unpacked to disk.** export.xml is decompressed in 1 MB chunks straight into a libxml2 push parser, so a 2 GB file needs no extra disk space and little memory (peak about 300 MB).
+- **Three threads:** export.xml on one, routes and ECGs on a second, the database writer on a third.
+- **Duplicate rule** is a unique index on (measure, start, source, end, value). The same index serves time-range reads of one measure, so there is no second index to maintain.
+- **Repeated text is stored once:** sources, devices (with the per-record memory address removed), app versions and units each have their own table.
+- **Kept whole as JSON:** each record's metadata (including heartbeat series), and every workout, blood pressure reading and activity summary, so nothing in the export is thrown away.
+- **Not stored:** `export_cda.xml` (a clinical copy of the same data), the Health profile's personal details, and the name and date of birth in ECG files.
+
+## Step 2: merging sources (steps and resting heart rate)
+
+- `SeshatCore/Merge/Merger.swift` merges by source priority. Steps: the clock is cut into quarter hours; each quarter hour takes the highest source with any record touching it, and counts only that source's records there, each in proportion to how much of it falls inside. This matched the Health app on all five checked days (within one step); an exact-overlap version was 12–24% off. Resting heart rate: each day takes the reading from the highest source that has one.
+- Starting order: watches, then phones, then other wearables (a list of common makers), then other apps; latest-used first within a group. The export doesn't record Apple Health's own order. The brief's fallback put wearables above phones, but the Health app's figures only match with WHOOP below the phone, as Apple ranks its own devices above apps.
+- Days are the Mac's current time zone, as the Health app uses the phone's.
+- Merge takes about 0.5 s for steps and 0.01 s for resting heart rate on the real export. It runs at the end of every import, after a discard, and in the background after any change on Settings → Sources and priorities.
+- Settings → Check against Apple Health holds the days typed in from the Health app. Within 1% (or 1 bpm) is a match. Clicking a day shows every source's records and what the merge used.
+- `seshat-import merge` re-merges from the command line and prints the order and suggested days to check.
+- Five days checked against the Health app's step totals all match.
+
+## Step 3: the measure screen
+
+- `SeshatCore/Summaries/` keeps hour, day, week and month summaries (min, max, sum, count) for every measure, for the main line (`source_id` 0) and for each source alone. Building them takes about 3.7 s for the whole export; any chart read takes under 1 ms. They are rebuilt after every import and after a priority change.
+- The main line is the merge for steps and resting heart rate. Other measures aren't merged yet, so each hour shows the highest source in the order that has data then (not the first source only, so all-time history isn't cut short).
+- A day's reading average is the mean of its hourly averages, so a burst of readings during a workout doesn't outweigh the rest of the day.
+- The chart picks the summary size for about one point per pixel; it shows raw records once less than a day is in view. Lines break at gaps in the data.
+- Explorer lists every measure; clicking one opens its screen (EXPL-02A). Add to Dashboard (step 4a) and Start Experiment are shown but disabled.
+- Smoothness on the all-time heart rate chart: 52–60 fps zooming and panning, alone and with the overlay. Details and the chart-styling test: `docs/chart-styling-test.md`.
+
+## Step 4: the dashboard
+
+- Boards and tiles live in the `boards` and `tiles` tables (`SeshatCore/Dashboard/Boards.swift`). Every change is written as it's made: board order and names, each board's range and source choice, tile order, size and pinned range. A test reopens the database and checks it all comes back.
+- The starting boards (Overview, Sleep, Heart, Training) are made once, after the first import, with the designs' tiles for measures the import holds. Mood, caffeine, bedtime, and a band's recovery and strain are left off.
+- Tiles read summaries only. The headline is the average a day (or night) for totals and the average reading otherwise; the change line compares it with the stretch of the same length just before. Blood pressure shows systolic and diastolic as two lines.
+- The workouts tile reads the workouts table (a few thousand rows). Workouts that overlap in time, from different sources, count once.
+- The grid is a custom SwiftUI `Layout`: four columns, tiles placed in order at the first free spot, as a CSS grid does. Dragging a tile while editing moves it, and the others make room.
+- Boards are renamed, moved and removed from a right-click on their tab. The last board can't be removed.
+- The dashboard is ready about 0.5 s after launch, with all six Overview tiles filled.
+
+## Step 5: the Health Auto Export feed
+
+- `SeshatCore/Feed/FeedImporter.swift` reads Health Auto Export's JSON (Summarize Data off). Each record is matched against what the database holds by measure, source, start time and value (allowing for rounding). A match counts as "already had"; anything else is added, marked with a feed import.
+- For the days a file is named after (`HealthAutoExport-2026-12-10.json`), the newer copy replaces the older: feed records from earlier files that this one no longer has are removed. Records from the full import are never removed by the feed. A later full import takes over the feed's records up to its export date.
+- Left out, as the brief says: running totals (steps, energy, distance, flights, stand and exercise time, daylight), stand hours, readings credited to two sources at once, and workouts. Each file's notes list what was skipped.
+- Units are converted to the ones the import keeps; percentages arrive out of 100 and are stored as fractions, as Apple's export does.
+- The app watches the chosen folder (file events, and a look every minute for iCloud Drive) and imports each new or changed file. A file that fails stays in the folder, and Import Now tries it again.
+- Checked on two real feed files against a copy of the database: a fully overlapping day added nothing, a later day added only what came after the export, and the same file again added nothing. A file with new heart rate takes a few seconds, mostly rebuilding heart rate's summaries, off the main thread.
+- `SESHAT_DATABASE=<file>` runs the app on another database, and the `realFeedFiles` test (with `SESHAT_REAL_FEED` and `SESHAT_FEED_FILES`) replays feed files against one.

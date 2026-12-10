@@ -1,0 +1,11 @@
+.DS_Store
+/data/
+/SeshatKit/.build/
+/SeshatKit/.swiftpm/
+DerivedData/
+xcuserdata/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+/App/build/
+/docs/pictures/

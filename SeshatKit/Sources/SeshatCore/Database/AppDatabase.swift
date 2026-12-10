@@ -1,0 +1,271 @@
+import Foundation
+import GRDB
+
+/// The app's single SQLite database.
+///
+/// Times are stored as whole seconds since 1970 in UTC. A record's own UTC
+/// offset is kept beside it (`tz_offset`, minutes) so local days can be
+/// worked out later.
+public final class AppDatabase: Sendable {
+    public let pool: DatabasePool
+    public let url: URL
+
+    public init(url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var config = Configuration()
+        config.prepareDatabase { db in
+            try db.execute(sql: """
+                PRAGMA cache_size = -131072;
+                PRAGMA temp_store = MEMORY;
+                PRAGMA mmap_size = 1073741824;
+                PRAGMA journal_size_limit = 67108864;
+                """)
+        }
+        self.url = url
+        self.pool = try DatabasePool(path: url.path, configuration: config)
+        try Self.migrator.migrate(pool)
+    }
+
+    /// ~/Library/Application Support/Seshat/seshat.sqlite
+    public static func defaultURL() throws -> URL {
+        // For trying things on a copy: SESHAT_DATABASE names another database file.
+        if let other = ProcessInfo.processInfo.environment["SESHAT_DATABASE"] { return URL(fileURLWithPath: other) }
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        return support.appendingPathComponent("Seshat", isDirectory: true).appendingPathComponent("seshat.sqlite")
+    }
+
+    static var migrator: DatabaseMigrator {
+        var m = DatabaseMigrator()
+        m.registerMigration("v1") { db in
+            try db.execute(sql: """
+            CREATE TABLE imports (
+                id INTEGER PRIMARY KEY,
+                kind TEXT NOT NULL,                 -- 'export' or 'feed'
+                file_path TEXT NOT NULL,
+                file_size INTEGER NOT NULL,
+                export_date INTEGER,
+                started_at REAL NOT NULL,
+                finished_at REAL,
+                status TEXT NOT NULL,               -- running, finished, cancelled, failed
+                checkpoint INTEGER NOT NULL DEFAULT 0, -- records committed, in file order
+                records_read INTEGER NOT NULL DEFAULT 0,
+                records_added INTEGER NOT NULL DEFAULT 0,
+                records_held INTEGER NOT NULL DEFAULT 0,
+                workouts_added INTEGER NOT NULL DEFAULT 0,
+                routes_added INTEGER NOT NULL DEFAULT 0,
+                ecgs_added INTEGER NOT NULL DEFAULT 0,
+                skipped TEXT,                       -- JSON list of {what, count, why}
+                error TEXT,
+                seconds REAL
+            );
+
+            CREATE TABLE sources (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                kind TEXT                           -- watch, phone, app
+            );
+
+            CREATE TABLE devices (
+                id INTEGER PRIMARY KEY,
+                description TEXT NOT NULL UNIQUE,   -- HKDevice text with its memory address removed
+                name TEXT, manufacturer TEXT, model TEXT, hardware TEXT, software TEXT
+            );
+
+            CREATE TABLE source_versions (
+                id INTEGER PRIMARY KEY,
+                version TEXT NOT NULL UNIQUE
+            );
+
+            CREATE TABLE units (
+                id INTEGER PRIMARY KEY,
+                unit TEXT NOT NULL UNIQUE
+            );
+
+            CREATE TABLE measures (
+                id INTEGER PRIMARY KEY,
+                identifier TEXT NOT NULL UNIQUE,    -- HealthKit type identifier
+                name TEXT NOT NULL,
+                unit TEXT,
+                group_name TEXT NOT NULL,
+                kind TEXT NOT NULL                  -- total, reading, category, correlation
+            );
+
+            -- value holds a REAL for quantities and TEXT for categories ('' when absent).
+            -- It has no declared type so SQLite keeps each value as given.
+            CREATE TABLE records (
+                id INTEGER PRIMARY KEY,
+                measure_id INTEGER NOT NULL,
+                source_id INTEGER NOT NULL,
+                start INTEGER NOT NULL,
+                end INTEGER NOT NULL,
+                value NOT NULL,
+                unit_id INTEGER,
+                version_id INTEGER,
+                device_id INTEGER,
+                created INTEGER,
+                tz_offset INTEGER,
+                metadata TEXT,
+                import_id INTEGER NOT NULL
+            );
+            -- The duplicate rule: measure, source, start, end and value. Its column order also
+            -- serves time-range reads of one measure.
+            CREATE UNIQUE INDEX records_identity ON records(measure_id, start, source_id, end, value);
+
+            CREATE TABLE correlations (
+                id INTEGER PRIMARY KEY,
+                measure_id INTEGER NOT NULL,
+                source_id INTEGER NOT NULL,
+                start INTEGER NOT NULL,
+                end INTEGER NOT NULL,
+                version_id INTEGER, device_id INTEGER, created INTEGER, tz_offset INTEGER,
+                detail TEXT NOT NULL,               -- the whole element as JSON
+                import_id INTEGER NOT NULL,
+                UNIQUE (measure_id, source_id, start, end)
+            );
+
+            CREATE TABLE workouts (
+                id INTEGER PRIMARY KEY,
+                activity_type TEXT NOT NULL,
+                source_id INTEGER NOT NULL,
+                start INTEGER NOT NULL,
+                end INTEGER NOT NULL,
+                version_id INTEGER, device_id INTEGER, created INTEGER, tz_offset INTEGER,
+                duration REAL,                      -- seconds
+                energy_kcal REAL,
+                distance_km REAL,
+                route_file TEXT,
+                detail TEXT NOT NULL,               -- the whole element as JSON
+                import_id INTEGER NOT NULL,
+                UNIQUE (activity_type, source_id, start, end)
+            );
+
+            CREATE TABLE routes (
+                id INTEGER PRIMARY KEY,
+                file TEXT NOT NULL UNIQUE,          -- e.g. route_2023-05-12_6.49am.gpx
+                start INTEGER, end INTEGER,
+                point_count INTEGER NOT NULL,
+                import_id INTEGER NOT NULL
+            );
+            CREATE TABLE route_points (
+                route_id INTEGER NOT NULL,
+                time REAL NOT NULL,
+                lat REAL NOT NULL, lon REAL NOT NULL,
+                ele REAL, speed REAL, course REAL, h_acc REAL, v_acc REAL
+            );
+            CREATE INDEX route_points_route ON route_points(route_id, time);
+
+            CREATE TABLE ecgs (
+                id INTEGER PRIMARY KEY,
+                recorded_at INTEGER NOT NULL UNIQUE,
+                classification TEXT,
+                symptoms TEXT,
+                software_version TEXT,
+                device TEXT,
+                sample_rate REAL,
+                lead TEXT,
+                unit TEXT,
+                sample_count INTEGER NOT NULL,
+                samples BLOB NOT NULL,              -- little-endian Float32
+                file TEXT,
+                import_id INTEGER NOT NULL
+            );
+
+            CREATE TABLE activity_summaries (
+                date TEXT PRIMARY KEY,              -- yyyy-MM-dd
+                detail TEXT NOT NULL,
+                import_id INTEGER NOT NULL
+            );
+
+            -- Filled after each import: one row per measure and source.
+            CREATE TABLE measure_sources (
+                measure_id INTEGER NOT NULL,
+                source_id INTEGER NOT NULL,
+                record_count INTEGER NOT NULL,
+                first INTEGER, last INTEGER,
+                PRIMARY KEY (measure_id, source_id)
+            ) WITHOUT ROWID;
+
+            -- Steps 2 to 5 fill these.
+            CREATE TABLE priorities (
+                measure_id INTEGER NOT NULL,
+                source_id INTEGER NOT NULL,
+                position INTEGER NOT NULL,
+                used INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY (measure_id, source_id)
+            ) WITHOUT ROWID;
+            CREATE TABLE merged (
+                measure_id INTEGER NOT NULL,
+                start INTEGER NOT NULL,
+                end INTEGER NOT NULL,
+                value REAL NOT NULL,
+                source_id INTEGER
+            );
+            CREATE INDEX merged_measure ON merged(measure_id, start);
+            CREATE TABLE summaries (
+                measure_id INTEGER NOT NULL,
+                size TEXT NOT NULL,                 -- hour, day, week, month
+                bucket INTEGER NOT NULL,
+                min REAL, max REAL, avg REAL, sum REAL, count INTEGER,
+                PRIMARY KEY (measure_id, size, bucket)
+            ) WITHOUT ROWID;
+            CREATE TABLE boards (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                position INTEGER NOT NULL
+            );
+            CREATE TABLE tiles (
+                id INTEGER PRIMARY KEY,
+                board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+                measure_id INTEGER NOT NULL,
+                position INTEGER NOT NULL,
+                width INTEGER NOT NULL DEFAULT 1,
+                height INTEGER NOT NULL DEFAULT 1,
+                pinned_range TEXT
+            );
+            CREATE TABLE checks (
+                id INTEGER PRIMARY KEY,
+                measure_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                apple_value REAL NOT NULL,
+                UNIQUE (measure_id, day)
+            );
+            """)
+        }
+        m.registerMigration("v2-merge") { db in
+            // Which record each merged piece came from, so a day can be traced back to its records.
+            try db.execute(sql: "ALTER TABLE merged ADD COLUMN record_id INTEGER")
+            try db.execute(sql: "CREATE INDEX merged_record ON merged(record_id)")
+        }
+        m.registerMigration("v3-summaries") { db in
+            // Chart points per measure, series and size. source_id 0 is the measure's main series
+            // (the merge, or the highest source in each hour); other rows are one source alone.
+            try db.execute(sql: """
+                DROP TABLE summaries;
+                CREATE TABLE summaries (
+                    measure_id INTEGER NOT NULL,
+                    source_id INTEGER NOT NULL,
+                    size TEXT NOT NULL,                 -- hour, day, week, month
+                    bucket INTEGER NOT NULL,            -- start of the local hour, day, week or month (epoch seconds)
+                    min REAL NOT NULL, max REAL NOT NULL, sum REAL NOT NULL,
+                    count INTEGER NOT NULL,             -- records (readings) or record pieces (totals)
+                    days INTEGER NOT NULL,              -- days with data in the bucket
+                    top_source INTEGER NOT NULL,        -- the source that gave most of the bucket
+                    PRIMARY KEY (measure_id, source_id, size, bucket)
+                ) WITHOUT ROWID;
+                """)
+        }
+        m.registerMigration("v4-boards") { db in
+            // Each board keeps its own range and source choice (nil: the merged line).
+            try db.execute(sql: """
+                ALTER TABLE boards ADD COLUMN range TEXT NOT NULL DEFAULT '30D';
+                ALTER TABLE boards ADD COLUMN source_id INTEGER;
+                CREATE INDEX tiles_board ON tiles (board_id, position);
+                """)
+        }
+        m.registerMigration("v5-feed") { db in
+            // A feed file is often rewritten under the same name, so its date is part of what was imported.
+            try db.execute(sql: "ALTER TABLE imports ADD COLUMN file_modified REAL")
+        }
+        return m
+    }
+}
