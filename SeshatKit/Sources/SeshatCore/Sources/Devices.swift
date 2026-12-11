@@ -31,6 +31,8 @@ public struct DeviceRow: Sendable, Identifiable, Hashable {
     public var recordCount: Int
     public var first: Date?
     public var last: Date?
+    /// First seen in the latest import or feed file, and not yet shown on the Sources tab.
+    public var isNew: Bool = false
 }
 
 /// Devices and the evidence for each one's kind.
@@ -230,13 +232,14 @@ public enum Devices {
     public static func all(_ db: Database) throws -> [DeviceRow] {
         func date(_ v: Int64?) -> Date? { v.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
         return try Row.fetchAll(db, sql: """
-            SELECT id, name, source_id, kind, kind_reason, position, used, record_count, first, last
+            SELECT id, name, source_id, kind, kind_reason, position, used, record_count, first, last, is_new
             FROM devices ORDER BY source_id, position, id
             """).map { row in
             DeviceRow(id: row["id"], name: row["name"], sourceID: row["source_id"],
                       kind: (row["kind"] as String?).flatMap(DeviceKind.init(rawValue:)) ?? .unsorted,
                       reason: row["kind_reason"] ?? "", position: row["position"], used: (row["used"] as Int) != 0,
-                      recordCount: row["record_count"], first: date(row["first"]), last: date(row["last"]))
+                      recordCount: row["record_count"], first: date(row["first"]), last: date(row["last"]),
+                      isNew: (row["is_new"] as Int?) == 1)
         }
     }
 }

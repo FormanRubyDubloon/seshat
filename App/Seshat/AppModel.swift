@@ -58,19 +58,20 @@ enum ImportPhase: Equatable {
 }
 
 enum SettingsItem: String, Hashable, CaseIterable, Identifiable {
-    case priorities, check, deviceGroups, places, privacy, backup
+    case sources, priorities, workouts, check, places, privacy, backup
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .priorities: "Sources and priorities"
+        case .sources: "Sources"
+        case .priorities: "Priorities"
+        case .workouts: "Workouts"
         case .check: "Check against Apple Health"
-        case .deviceGroups: "Device groups"
         case .places: "Places"
         case .privacy: "Privacy"
         case .backup: "iCloud backup"
         }
     }
-    var isEnabled: Bool { self == .priorities || self == .check }
+    var isEnabled: Bool { [.sources, .priorities, .check].contains(self) }
 }
 
 @MainActor
@@ -78,7 +79,7 @@ enum SettingsItem: String, Hashable, CaseIterable, Identifiable {
 final class AppModel {
     var sidebar: SidebarItem? = .connections
     var connection: ConnectionItem? = .appleHealth
-    var settingsItem: SettingsItem? = .priorities
+    var settingsItem: SettingsItem? = .sources
     /// The measure chosen on both merge screens, so switching between them keeps it.
     var mergeMeasure: MergedMeasure = .steps
     /// Bumped whenever a merge finishes, so screens reload.
@@ -152,7 +153,7 @@ final class AppModel {
         } catch {
             startupError = error.localizedDescription
         }
-        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self); FormShots.startIfAsked(self); RemergeBench.startIfAsked(self) }
+        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self); FormShots.startIfAsked(self); RemergeBench.startIfAsked(self); SourcesShots.startIfAsked(self) }
         // For testing: `Seshat --import <path>` starts an import straight away.
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--import"), i + 1 < args.count, interrupted == nil {
@@ -176,17 +177,21 @@ final class AppModel {
 
     /// Re-merges every metric in the background, dashboard metrics first. Called after a change
     /// to the sources' order and after an import. A run already going starts again.
-    func remerge() {
+    /// With `measures`, only those metrics: the ones a change on the Sources tab touched.
+    func remerge(measures: Set<Int64>? = nil) {
         guard let remerger else { return }
+        if let measures, measures.isEmpty { return }
         remerging = true
-        remergeProgress = Remerger.Progress(done: 0, total: remergeProgress?.total ?? 0)
-        remerger.request()
+        if !remerger.isRunning { remergeProgress = Remerger.Progress(done: 0, total: 0) }
+        remerger.request(measures: measures)
     }
 
     private func remergeFinished(seconds: Double, error: Error?) {
+        let remergeTotal = remergeProgress?.total ?? 0
         remerging = false
         remergeProgress = nil
         if let error { NSLog("Seshat re-merge: \(error)") }
+        NSLog("Seshat re-merge: \(remergeTotal) metrics in \(String(format: "%.1f", seconds)) s")
         RemergeBench.finished(seconds: seconds)
         mergeVersion += 1
     }

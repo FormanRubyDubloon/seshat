@@ -18,6 +18,8 @@ public final class Remerger: @unchecked Sendable {
     private let lock = NSLock()
     private var running = false
     private var again = false
+    /// What the next run covers: every metric (nil), or these.
+    private var pending: Set<Int64>? = []
     /// Called on the merging thread after each metric is written.
     public var onMerged: (@Sendable (_ measureID: Int64, Progress) -> Void)?
     /// Called on the merging thread when every metric is done and no new request is waiting.
@@ -27,15 +29,19 @@ public final class Remerger: @unchecked Sendable {
         self.database = database
     }
 
-    /// Starts a re-merge, or restarts the one going.
-    public func request() {
+    /// Starts a re-merge of every metric, or of `measures` alone, or restarts the one going with
+    /// what it still had to do as well.
+    public func request(measures: Set<Int64>? = nil) {
         lock.lock()
+        if let measures, let p = pending { pending = p.union(measures) } else { pending = nil }
         if running { again = true; lock.unlock(); return }
         running = true
         lock.unlock()
         let thread = Thread { [self] in loop() }
         thread.name = "Seshat re-merge"
-        thread.qualityOfService = .utility
+        // The person is waiting on these figures: at .utility the thread ran on efficiency cores
+        // and, with the window in the background, was napped, so a 20 s re-merge took over 2 min.
+        thread.qualityOfService = .userInitiated
         thread.start()
     }
 
@@ -43,12 +49,23 @@ public final class Remerger: @unchecked Sendable {
 
     private func loop() {
         let started = Date()
+        let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Merging sources")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
         var failure: Error?
         while true {
-            lock.lock(); again = false; lock.unlock()
-            do { try Self.run(database, onMerged: onMerged, shouldRestart: { [self] in lock.lock(); defer { lock.unlock() }; return again }) }
-            catch { failure = error }
+            lock.lock(); again = false; let only = pending; pending = []; lock.unlock()
+            var left = only
+            do {
+                try Self.run(database, only: only, onMerged: { [self] id, p in
+                    left?.remove(id)
+                    onMerged?(id, p)
+                }, shouldRestart: { [self] in lock.lock(); defer { lock.unlock() }; return again })
+            } catch { failure = error }
+            // Anything not reached before a restart is merged in the next run.
             lock.lock()
+            if again {
+                if only == nil { pending = nil } else if let l = left, let p = pending { pending = p.union(l) }
+            }
             if again { lock.unlock(); continue }
             running = false
             lock.unlock()
@@ -57,15 +74,16 @@ public final class Remerger: @unchecked Sendable {
         onFinished?(Date().timeIntervalSince(started), failure)
     }
 
-    /// Re-merges every metric on the calling thread, dashboard metrics first.
-    public static func run(_ database: AppDatabase,
+    /// Re-merges every metric (or those in `only`) on the calling thread, dashboard metrics first.
+    public static func run(_ database: AppDatabase, only: Set<Int64>? = nil,
                            onMerged: ((Int64, Progress) -> Void)? = nil,
                            shouldRestart: () -> Bool = { false }) throws {
         let ids = try database.pool.write { db -> [Int64] in
             // Metrics that no longer have records keep nothing.
             try db.execute(sql: "DELETE FROM merged WHERE measure_id NOT IN (SELECT measure_id FROM measure_devices)")
             try db.execute(sql: "DELETE FROM summaries WHERE measure_id NOT IN (SELECT measure_id FROM measure_devices)")
-            return try queue(db)
+            let all = try queue(db)
+            return only.map { o in all.filter { o.contains($0) } } ?? all
         }
         for (i, id) in ids.enumerated() {
             if shouldRestart() { return }

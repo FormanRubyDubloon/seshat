@@ -13,7 +13,7 @@ struct MeasureView: View {
                 MeasureScreen(chart: chart)
             } else {
                 ContentUnavailableView(measure.name, systemImage: "chart.xyaxis.line",
-                                       description: Text("No chart data for this measure yet."))
+                                       description: Text("No chart data for this metric yet."))
             }
         }
         .navigationTitle(measure.name)
@@ -265,7 +265,7 @@ struct SourcesTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
-                Text("Sources for This Measure").font(Theme.body.weight(.semibold))
+                Text("Sources for This Metric").font(Theme.body.weight(.semibold))
                 Spacer()
                 Button("Device Groups") {}.buttonStyle(.link).disabled(true).help("Device groups come later")
                 Button("Priorities", action: openPriorities).buttonStyle(.link)
@@ -363,11 +363,11 @@ struct OverlayPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Overlay a Measure").font(Theme.body.weight(.semibold))
+                Text("Overlay a Metric").font(Theme.body.weight(.semibold))
                 Spacer()
                 if current != nil { Button("Remove Overlay") { pick(nil) } }
             }
-            TextField("Search measures", text: $search).textFieldStyle(.roundedBorder)
+            TextField("Search metrics", text: $search).textFieldStyle(.roundedBorder)
             List(filtered) { m in
                 Button { pick(m) } label: {
                     HStack {

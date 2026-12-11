@@ -286,3 +286,54 @@ private func seedValues(_ database: AppDatabase, _ measure: MergedMeasure, kind:
     let summaries = try database.pool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM summaries WHERE measure_id = ? AND source_id = 0", arguments: [steps]) ?? 0 }
     #expect(summaries > 0)
 }
+
+@Test func theSourcesTabSplitsCombinesMovesAndLeavesOut() throws {
+    let database = try db()
+    try seed(database, .steps, [
+        ("Watch A", "watch", day + 3600, day + 7200, 1000),          // 01:00-02:00
+        ("Watch B", "watch", day + 5400, day + 9000, 600),           // 01:30-02:30
+        ("Band", "app", day + 36000, day + 36600, 50),               // 10:00
+    ])
+    func steps() throws -> Double { try database.pool.read { try MergeCheck.value(.steps, dayStart: day, $0) } ?? 0 }
+    func names() throws -> [String] { try SourceOrder.order(in: database).map(\.name) }
+    #expect(try names() == ["Apple Watch", "Band"])
+    // The newest device first: B over A, so A adds only its first half hour.
+    #expect(abs(try steps() - 1150) < 1e-6)
+    let watches = try SourceOrder.order(in: database)[0].sourceID
+    let devices = try Devices.all(in: database)
+    let a = devices.first { $0.name == "Watch A" }!.id, b = devices.first { $0.name == "Watch B" }!.id
+
+    // Leave watch A out: only its metrics are re-merged, and the total changes.
+    let touched = try SourceEditing.setUsed(device: a, false, in: database)
+    #expect(touched.count == 1)
+    try Remerger.run(database, only: touched)
+    #expect(abs(try steps() - 650) < 1e-6)
+    _ = try SourceEditing.setUsed(device: a, true, in: database)
+
+    // Split up: two sources where the combined one was, in its inner order, then the band.
+    let split = try SourceEditing.splitUp(source: watches, in: database)
+    try Remerger.run(database, only: split)
+    #expect(try names() == ["Watch B", "Watch A", "Band"])
+    #expect(abs(try steps() - 1150) < 1e-6)
+
+    // Combine them again, under a new name, in the highest one's place.
+    let ids = try SourceOrder.order(in: database).prefix(2).map(\.sourceID)
+    _ = try SourceEditing.combine(sources: ids, name: "Watches", in: database)
+    #expect(try names() == ["Watches", "Band"])
+
+    // Put A above B inside the source: A's whole hour counts, B only its last half.
+    _ = try SourceEditing.move(device: a, to: ids[0], at: 0, in: database)
+    try Remerger.run(database)
+    #expect(try Devices.all(in: database).filter { $0.sourceID == ids[0] }.sorted { $0.position < $1.position }.map(\.name) == ["Watch A", "Watch B"])
+    #expect(abs(try steps() - 1350) < 1e-6)
+
+    // Drag B onto the band: the watch source keeps A, the band's source now holds two devices.
+    let band = try SourceOrder.order(in: database)[1].sourceID
+    _ = try SourceEditing.move(device: b, to: band, at: 1, in: database)
+    #expect(try SourceOrder.order(in: database).map(\.deviceCount) == [1, 2])
+
+    // Rename touches no metric and no device.
+    try SourceEditing.rename(source: band, to: "Band and B", in: database)
+    #expect(try names() == ["Watches", "Band and B"])
+    #expect(try Devices.all(in: database).contains { $0.name == "Watch B" })
+}

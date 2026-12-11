@@ -1,33 +1,36 @@
 import SwiftUI
 import SeshatCore
 
-/// Settings: a list on the left and the chosen item on the right.
+/// Settings: its sections as tabs across the top, as a scope bar.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
-        HStack(spacing: 0) {
-            List(selection: $model.settingsItem) {
-                Section("Sources") {
-                    ForEach([SettingsItem.priorities, .check]) { Text($0.title).tag($0) }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 2) {
+                ForEach(SettingsItem.allCases) { item in
+                    Toggle(item.title, isOn: Binding(
+                        get: { (model.settingsItem ?? .sources) == item },
+                        set: { if $0 { model.settingsItem = item } }))
+                    .toggleStyle(.button)
+                    .disabled(!item.isEnabled)
+                    .help(item.isEnabled ? "" : "Later")
                 }
-                Section("Later") {
-                    ForEach([SettingsItem.deviceGroups, .places, .privacy, .backup]) {
-                        Text($0.title).foregroundStyle(Theme.textSecondary).tag($0).selectionDisabled()
-                    }
-                }
+                Spacer()
             }
-            .frame(width: 250)
+            .buttonStyle(.accessoryBar)
+            .padding(.horizontal, Theme.screenPadding)
+            .padding(.vertical, 8)
             Divider()
             Group {
                 if !model.hasData {
                     ContentUnavailableView("Nothing imported yet", systemImage: "tray",
                                            description: Text("Sources appear here once an Apple Health import has run."))
                 } else {
-                    switch model.settingsItem ?? .priorities {
+                    switch model.settingsItem ?? .sources {
                     case .check: MergeCheckView()
-                    default: PrioritiesView()
+                    case .priorities: PrioritiesView()
+                    default: SourcesView()
                     }
                 }
             }
@@ -37,12 +40,12 @@ struct SettingsView: View {
     }
 }
 
-/// Steps / Resting Heart Rate switch shared by both merge screens.
+/// The metric picked on the check screen.
 struct MeasurePicker: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         @Bindable var model = model
-        Picker("Measure", selection: $model.mergeMeasure) {
+        Picker("Metric", selection: $model.mergeMeasure) {
             ForEach(MergedMeasure.allCases) { Text($0.title).tag($0) }
         }
         .pickerStyle(.segmented)
@@ -51,89 +54,99 @@ struct MeasurePicker: View {
     }
 }
 
-// MARK: - SETT-03 · Sources and priorities
+/// While a re-merge runs, its progress; otherwise what a change does.
+struct RemergeFooter: View {
+    @Environment(AppModel.self) private var model
+    var idle: String
+    var error: String?
+
+    var body: some View {
+        HStack {
+            if model.remerging {
+                RemergeStatus()
+            } else if let error {
+                Label(error, systemImage: "exclamationmark.triangle").font(Theme.body)
+            } else {
+                Text(idle).font(Theme.caption).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Button("Check Against Apple Health") { model.settingsItem = .check }
+        }
+    }
+}
+
+// MARK: - SETT-03B · Priorities
 
 struct PrioritiesView: View {
     @Environment(AppModel.self) private var model
     @State private var rows: [PriorityRow] = []
-    @State private var coverage: CoverageSnapshot?
+    @State private var devices: [Int64: [String]] = [:]
     @State private var error: String?
+    @State private var mode = 0
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Text("Sources and priorities").font(Theme.screenTitle)
+                    Text("Priorities").font(Theme.screenTitle)
                     Spacer()
-                    MeasurePicker()
                     Button("Use Apple Health's Order") { change { try SourceOrder.resetOrder(remerge: false, in: $0) } }
                         .help("Watches first, then phones, then apps from other wearables, then other apps")
                 }
-                Text(explanation).font(Theme.body).fixedSize(horizontal: false, vertical: true)
+                Text("Several devices and apps often record the same metric. Priorities decide which source is used where they overlap, so nothing is counted twice. Every chart, total and average is built from that merged result, so changing the order can change the numbers shown across the app.")
+                    .font(Theme.body).fixedSize(horizontal: false, vertical: true)
+
+                Picker("How sources are ordered", selection: $mode) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("One order for all metrics")
+                        Text("One list of sources, used for every metric.").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    }
+                    .tag(0)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Priority groups (later)")
+                        Text("Different orders for different sets of metrics.").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    }
+                    .tag(1)
+                    .disabled(true)
+                }
+                .pickerStyle(.radioGroup)
+                .horizontalRadioGroupLayout()
+                .labelsHidden()
+                .onChange(of: mode) { if mode != 0 { mode = 0 } }
+
+                Text("Where two sources record the same metric at the same moment, the one higher in this list is used and the other is left out.")
+                    .font(Theme.body).fixedSize(horizontal: false, vertical: true)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    PriorityList(rows: $rows) { change(rows: $0) }
-                    Text("One order for every metric. Drag a row to change it. Untick \u{201C}Used\u{201D} to leave a source out of every metric.")
-                        .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    PriorityList(rows: $rows, devices: devices) { change(rows: $0) }
+                    HStack(spacing: 4) {
+                        Text("Drag a row to change the order. Untick \u{201C}Used\u{201D} to leave a source out of every metric. A combined source moves as one: its devices and their order are set on the")
+                        Button("Sources") { model.settingsItem = .sources }.buttonStyle(.link)
+                        Text("tab.")
+                    }
+                    .font(Theme.caption).foregroundStyle(Theme.textSecondary)
                 }
                 .tile()
 
-                if model.mergeMeasure == .steps {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("How one afternoon is merged").font(Theme.sectionTitle)
-                        if let coverage {
-                            CoverageView(snapshot: coverage)
-                        } else {
-                            Text("No afternoon with two sources at once was found.").font(Theme.body).foregroundStyle(Theme.textSecondary)
-                        }
-                    }
-                    .tile()
-                }
-
-                HStack {
-                    if model.remerging {
-                        RemergeStatus()
-                    } else if let error {
-                        Label(error, systemImage: "exclamationmark.triangle").font(Theme.body)
-                    } else {
-                        Text("Changing the order re-merges every metric in the background, dashboard metrics first. Each chart updates as soon as its metric is done.").font(Theme.body)
-                    }
-                    Spacer()
-                    Button("Check Against Apple Health") { model.settingsItem = .check }
-                }
+                RemergeFooter(idle: "Changing the order re-merges every metric in the background, dashboard metrics first. Each chart updates as soon as its metric is done.", error: error)
             }
             .padding(Theme.screenPadding)
-            .frame(maxWidth: 900, alignment: .leading)
+            .frame(maxWidth: 960, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task(id: "\(model.mergeMeasure.rawValue)-\(model.mergeVersion)") { await load() }
-    }
-
-    private var explanation: String {
-        switch model.mergeMeasure {
-        case .steps:
-            "Several sources record steps. As in the Health app, each quarter hour takes its steps from the highest source in this list that recorded any then, and the others are left out, so nothing is counted twice."
-        case .restingHeartRate:
-            "Resting heart rate is one reading a day. Each day takes the reading from the highest source in this list that has one."
-        case .activeEnergy:
-            "Active energy is a running total, merged as steps are: each quarter hour takes its energy from the highest source in this list that recorded any then."
-        case .sleep:
-            "Each moment of the night belongs to the highest source in this list that recorded sleep then, and its stages come from that source. Awake and time in bed are merged on their own, so a short awake spell on one source doesn't hide another's sleep."
-        case .heartRate:
-            "Every heart rate reading from every source in use is kept, as in the Health app."
-        }
+        .task(id: model.mergeVersion) { await load() }
     }
 
     private func load() async {
         guard let db = model.database else { return }
-        let measure = model.mergeMeasure
-        let result = await Task.detached { () -> ([PriorityRow], CoverageSnapshot?) in
+        let result = await Task.detached { () -> ([PriorityRow], [Int64: [String]]) in
             let rows = (try? SourceOrder.order(in: db)) ?? []
-            let coverage = measure == .steps ? (try? CoverageSnapshot.load(measure, in: db)) ?? nil : nil
-            return (rows, coverage)
+            let devices = Dictionary(grouping: (try? Devices.all(in: db)) ?? [], by: { $0.sourceID ?? 0 })
+                .mapValues { $0.sorted { $0.position < $1.position }.map { $0.name.trimmingCharacters(in: .whitespaces) } }
+            return (rows, devices)
         }.value
         rows = result.0
-        coverage = result.1
+        devices = result.1
     }
 
     private func change(rows newRows: [PriorityRow]) {
@@ -161,6 +174,7 @@ struct PrioritiesView: View {
 /// The priority table. A List, so rows can be dragged to reorder.
 struct PriorityList: View {
     @Binding var rows: [PriorityRow]
+    var devices: [Int64: [String]]
     var onChange: ([PriorityRow]) -> Void
 
     var body: some View {
@@ -172,13 +186,16 @@ struct PriorityList: View {
                     HStack(spacing: 0) {
                         Image(systemName: "line.3.horizontal").foregroundStyle(Theme.textSecondary).frame(width: 24)
                         Text("\(index + 1)").monospacedDigit().frame(width: 44, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text((row.name.isEmpty ? "Unnamed source" : row.name) + (row.isApp ? "" : " (\(row.deviceCount) device\(row.deviceCount == 1 ? "" : "s"))"))
-                            Text(kindLabel(row.kind)).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                        HStack(spacing: 6) {
+                            Text(row.name.isEmpty ? "Unnamed source" : row.name).lineLimit(1)
+                            if row.deviceCount > 1 { CountBadge(text: "\(row.deviceCount) devices") }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(row.recordCount.formatted()).monospacedDigit().frame(width: 100, alignment: .trailing)
-                        Text(Format.years(row.first, row.last, exportDate: nil)).frame(width: 130, alignment: .leading).padding(.leading, 20)
+                        .frame(width: 220, alignment: .leading)
+                        Text(row.isApp && row.deviceCount == 1 ? SourceText.kind(row.kind) : (devices[row.sourceID] ?? []).joined(separator: ", "))
+                            .lineLimit(2)
+                            .foregroundStyle(row.isApp && row.deviceCount == 1 ? Theme.textSecondary : Theme.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(Format.years(row.first, row.last, exportDate: nil)).frame(width: 130, alignment: .leading).padding(.leading, 12)
                         Toggle("Used", isOn: Binding(get: { row.used }, set: { v in
                             var r = rows; r[index].used = v; onChange(r)
                         }))
@@ -204,9 +221,9 @@ struct PriorityList: View {
         HStack(spacing: 0) {
             Spacer().frame(width: 24)
             Text("Order").frame(width: 44, alignment: .leading)
-            Text("Source").frame(maxWidth: .infinity, alignment: .leading)
-            Text("Records").frame(width: 100, alignment: .trailing)
-            Text("Dates").frame(width: 130, alignment: .leading).padding(.leading, 20)
+            Text("Source").frame(width: 220, alignment: .leading)
+            Text("Devices").frame(maxWidth: .infinity, alignment: .leading)
+            Text("Dates").frame(width: 130, alignment: .leading).padding(.leading, 12)
             Text("Used").frame(width: 50)
         }
         .font(Theme.caption.weight(.semibold))
@@ -214,66 +231,27 @@ struct PriorityList: View {
         .padding(.horizontal, 8)
         .padding(.bottom, 6)
     }
+}
 
-    private func kindLabel(_ kind: String) -> String {
+/// A small outlined count, such as "2 devices".
+struct CountBadge: View {
+    var text: String
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.textSecondary, lineWidth: 1))
+    }
+}
+
+enum SourceText {
+    static func kind(_ kind: String) -> String {
         switch kind {
         case "watch": "Watch"
         case "phone": "Phone"
         case "unsorted": "Not sorted"
         default: "App"
         }
-    }
-}
-
-/// Each source's records across one afternoon, and what the merge used.
-struct CoverageView: View {
-    var snapshot: CoverageSnapshot
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(snapshot.lanes) { lane in
-                laneRow(label: "\(lane.position + 1). \(lane.name)", bold: false) { w in
-                    ForEach(Array(lane.spans.enumerated()), id: \.offset) { _, s in
-                        bar(s, width: w, color: Theme.textSecondary.opacity(0.45))
-                    }
-                }
-            }
-            laneRow(label: "Used", bold: true) { w in
-                ForEach(Array(snapshot.merged.enumerated()), id: \.offset) { _, m in
-                    bar(m.span, width: w, color: m.position == snapshot.lanes.first?.position ? Theme.chartFirst : Theme.chartFirst.opacity(0.45))
-                }
-            }
-            HStack {
-                Text(snapshot.start.formatted(date: .abbreviated, time: .shortened))
-                Spacer()
-                Text(snapshot.end.formatted(date: .omitted, time: .shortened))
-            }
-            .font(Theme.axisLabel)
-            .foregroundStyle(Theme.textSecondary)
-            .padding(.leading, 170)
-            Text("Dark stretches come from the first source. Lighter stretches fill the gaps from sources further down.")
-                .font(Theme.caption).foregroundStyle(Theme.textSecondary)
-        }
-    }
-
-    private func laneRow<Content: View>(label: String, bold: Bool, @ViewBuilder bars: @escaping (CGFloat) -> Content) -> some View {
-        HStack(spacing: 10) {
-            Text(label).font(bold ? Theme.body.weight(.semibold) : Theme.body).lineLimit(1).frame(width: 160, alignment: .leading)
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 3).fill(Theme.fill)
-                    bars(geo.size.width)
-                }
-            }
-            .frame(height: 16)
-        }
-    }
-
-    private func bar(_ span: ClosedRange<Double>, width: CGFloat, color: Color) -> some View {
-        RoundedRectangle(cornerRadius: 2)
-            .fill(color)
-            .frame(width: max(1.5, CGFloat(span.upperBound - span.lowerBound) * width))
-            .offset(x: CGFloat(span.lowerBound) * width)
     }
 }
 

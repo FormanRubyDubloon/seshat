@@ -58,10 +58,15 @@ if input == "merge" {
 }
 // `seshat-import remerge [--db path]`: the app's background re-merge, metric by metric, timed.
 if input == "remerge" {
+    // `--device <id>`: only the metrics that device records, as the Sources tab does.
+    var only: Set<Int64>?
+    if let i = args.firstIndex(of: "--device"), i + 1 < args.count, let d = Int64(args[i + 1]) {
+        only = try SourceEditing.setUsed(device: d, true, in: database)
+    }
     let t = Date()
     var last = Date()
     var slowest: [(Double, Int64)] = []
-    try Remerger.run(database, onMerged: { id, p in
+    try Remerger.run(database, only: only, onMerged: { id, p in
         slowest.append((Date().timeIntervalSince(last), id)); last = Date()
         if p.done == p.total { print("Re-merged \(p.total) metrics") }
     })

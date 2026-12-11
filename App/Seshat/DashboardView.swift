@@ -284,7 +284,7 @@ struct DashboardTile: View {
     private var title: String {
         if isWorkouts { return "Workouts" }
         if paired != nil { return "Blood pressure" }
-        return measure?.name ?? "A removed measure"
+        return measure?.name ?? "A removed metric"
     }
 
     private var unit: String { measure?.displayUnit ?? "" }
@@ -471,7 +471,7 @@ struct AddChartSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Add Chart").font(Theme.sectionTitle)
-            TextField("Search measures", text: $search).textFieldStyle(.roundedBorder)
+            TextField("Search metrics", text: $search).textFieldStyle(.roundedBorder)
             List(shown, id: \.0) { m in
                 Button { pick(m.0) } label: {
                     HStack {
