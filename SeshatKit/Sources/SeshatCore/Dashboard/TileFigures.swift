@@ -84,7 +84,7 @@ public struct TileFigures: Sendable {
     public static func workouts(from: Date?, to: Date, sourceID: Int64, in db: Database) throws -> TileFigures {
         var f = TileFigures()
         let b = Int64(to.timeIntervalSince1970)
-        let filter = sourceID == 0 ? "" : " AND source_id = \(sourceID)"
+        let filter = sourceID == 0 ? "" : " AND device_id IN (SELECT id FROM devices WHERE source_id = \(sourceID))"
         let first = try Int64.fetchOne(db, sql: "SELECT min(start) FROM workouts WHERE 1 = 1" + filter) ?? b
         let a = from.map { Int64($0.timeIntervalSince1970) } ?? first
         // One workout recorded by several sources (a watch and a band, say) overlaps in time:
@@ -119,8 +119,9 @@ public struct TileFigures: Sendable {
             return ChartPoint(date: Date(timeIntervalSince1970: TimeInterval(k)), value: v, low: v, high: v, source: 0)
         }
         f.sources = try String.fetchAll(db, sql: """
-            SELECT s.name FROM workouts w JOIN sources s ON s.id = w.source_id WHERE w.start >= ? AND w.start < ?\(filter.replacingOccurrences(of: "source_id", with: "w.source_id"))
-            GROUP BY w.source_id ORDER BY count(*) DESC
+            SELECT s.name FROM workouts w JOIN devices d ON d.id = w.device_id JOIN sources s ON s.id = d.source_id
+            WHERE w.start >= ? AND w.start < ?\(filter.replacingOccurrences(of: "AND device_id", with: "AND w.device_id"))
+            GROUP BY s.id ORDER BY count(*) DESC
             """, arguments: [a, b])
         return f
     }

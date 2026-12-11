@@ -51,7 +51,7 @@ public enum Summaries {
 
     /// Rebuilds every measure. Called at the end of each import.
     public static func buildAll(_ db: Database) throws {
-        let ids = try Int64.fetchAll(db, sql: "SELECT DISTINCT measure_id FROM measure_sources")
+        let ids = try Int64.fetchAll(db, sql: "SELECT DISTINCT measure_id FROM measure_devices")
         var cache = CalendarCache()
         try db.execute(sql: "DELETE FROM summaries")
         for id in ids { try build(measureID: id, db, cache: &cache, clear: false) }
@@ -75,54 +75,72 @@ public enum Summaries {
         guard kind != .correlation else { return }
         if clear { try db.execute(sql: "DELETE FROM summaries WHERE measure_id = ?", arguments: [measureID]) }
 
-        let order = try Merger.ensurePriorities(measureID: measureID, db).filter(\.used).map(\.sourceID)
-        let rank = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
 
         // 1. Every source alone, by hour.
         var perSource: [Int64: [Int64: Bucket]] = [:]
-        let cursor = try Row.fetchCursor(db, sql: "SELECT source_id, start, end, value FROM records WHERE measure_id = ?", arguments: [measureID])
+        let sourceOf = try Devices.sourceOf(db)
+        // Devices in a combined source also get a line of their own, under minus the device's id,
+        // so the chart can draw one device of a combined source (EXPL-02A).
+        let combined = Set(try Int64.fetchAll(db, sql: """
+            SELECT d.id FROM devices d JOIN measure_devices md ON md.device_id = d.id AND md.measure_id = ?
+            WHERE d.source_id IN (SELECT d2.source_id FROM devices d2 JOIN measure_devices m2 ON m2.device_id = d2.id AND m2.measure_id = ?
+                                  GROUP BY d2.source_id HAVING count(*) > 1)
+            """, arguments: [measureID, measureID]))
+        // Devices left out ("Used" off on the device or its source) are left out of every line.
+        let used = Set(try SourceOrder.flatOrder(db))
+        let cursor = try Row.fetchCursor(db, sql: "SELECT device_id, start, end, value FROM records WHERE measure_id = ?", arguments: [measureID])
         while let row = try cursor.next() {
-            let source: Int64 = row[0], start: Int64 = row[1], end: Int64 = row[2]
-            switch kind {
-            case .reading:
-                guard let v = row[3] as Double? else { continue }
-                perSource[source, default: [:]][hour(start), default: Bucket()].add(v, weight: 1, source: source)
-            case .total:
-                guard let v = row[3] as Double? else { continue }
-                spread(v, start, end, source) { h, part in perSource[source, default: [:]][h, default: Bucket()].add(part, weight: part, source: source) }
-            case .category:
-                if identifier == sleepIdentifier {
-                    // Hours asleep, put on the hour the stretch ends, so a night counts for the morning it ends.
-                    guard let v = row[3] as String?, asleep.contains(v), end > start else { continue }
-                    let hours = Double(end - start) / 3600
-                    perSource[source, default: [:]][hour(end - 1), default: Bucket()].add(hours, weight: hours, source: source)
-                } else {
-                    perSource[source, default: [:]][hour(start), default: Bucket()].add(1, weight: 1, source: source)
+            let device: Int64 = row[0], start: Int64 = row[1], end: Int64 = row[2]
+            guard used.contains(device) else { continue }
+            let source = sourceOf[device] ?? device
+            let lines = combined.contains(device) ? [source, -device] : [source]
+            for line in lines {
+                switch kind {
+                case .reading:
+                    guard let v = row[3] as Double? else { continue }
+                    perSource[line, default: [:]][hour(start), default: Bucket()].add(v, weight: 1, source: source)
+                case .total:
+                    guard let v = row[3] as Double? else { continue }
+                    spread(v, start, end, source) { h, part in perSource[line, default: [:]][h, default: Bucket()].add(part, weight: part, source: source) }
+                case .category:
+                    if identifier == sleepIdentifier {
+                        // Hours asleep, put on the hour the stretch ends, so a night counts for the morning it ends.
+                        guard let v = row[3] as String?, asleep.contains(v), end > start else { continue }
+                        let hours = Double(end - start) / 3600
+                        perSource[line, default: [:]][sleepHour(end), default: Bucket()].add(hours, weight: hours, source: source)
+                    } else {
+                        perSource[line, default: [:]][hour(start), default: Bucket()].add(1, weight: 1, source: source)
+                    }
+                case .correlation:
+                    continue
                 }
-            case .correlation:
-                continue
             }
         }
 
-        // 2. The main line, by hour.
+        // 2. The main line, by hour, from the merge.
         var main: [Int64: Bucket] = [:]
-        if let merged = MergedMeasure(rawValue: identifier) {
-            let rows = try Row.fetchCursor(db, sql: "SELECT start, end, value, source_id FROM merged WHERE measure_id = ?", arguments: [measureID])
-            while let r = try rows.next() {
-                let start: Int64 = r[0], end: Int64 = r[1], v: Double = r[2], source: Int64 = r[3]
-                switch merged {
-                case .steps: spread(v, start, end, source) { h, part in main[h, default: Bucket()].add(part, weight: part, source: source) }
-                case .restingHeartRate: main[hour(start), default: Bucket()].add(v, weight: 1, source: source)
-                }
-            }
-        } else {
-            // Not merged in the prototype: each hour takes the highest source that has data in it.
-            var best: [Int64: Int] = [:]
-            for (source, hours) in perSource {
-                guard let r = rank[source] else { continue }
-                for (h, b) in hours where best[h].map({ r < $0 }) ?? true {
-                    best[h] = r
-                    main[h] = b
+        let mergeKind = MergeKind.of(identifier)
+        let rows = try Row.fetchCursor(db, sql: mergeKind == .stretch
+            ? "SELECT m.start, m.end, m.value, m.source_id, m.category, r.start FROM merged m LEFT JOIN records r ON r.id = m.record_id WHERE m.measure_id = ?"
+            : "SELECT start, end, value, source_id, category FROM merged WHERE measure_id = ?", arguments: [measureID])
+        while let r = try rows.next() {
+            let start: Int64 = r[0], end: Int64 = r[1], v: Double = r[2], source: Int64 = r[3]
+            switch mergeKind {
+            case .total:
+                spread(v, start, end, source) { h, part in main[h, default: Bucket()].add(part, weight: part, source: source) }
+            case .daily:
+                main[hour(start), default: Bucket()].add(v, weight: 1, source: source)
+            case .readings:
+                main[hour(start), default: Bucket()].add(kind == .category ? 1 : v, weight: 1, source: source)
+            case .stretch:
+                if identifier == sleepIdentifier {
+                    // Hours asleep, for the night each piece belongs to, as for one source alone.
+                    guard let stage = r[4] as String?, asleep.contains(stage), end > start else { continue }
+                    let hours = Double(end - start) / 3600
+                    main[sleepHour(end), default: Bucket()].add(hours, weight: hours, source: source)
+                } else if (r[5] as Int64?) == start {
+                    // A session, counted once, where its own start was kept.
+                    main[hour(start), default: Bucket()].add(1, weight: 1, source: source)
                 }
             }
         }
@@ -158,6 +176,18 @@ public enum Summaries {
     }
 
     @inline(__always) static func hour(_ t: Int64) -> Int64 { Merger.floorDiv(t, 3600) * 3600 }
+
+    /// Where sleep that ends at `end` is counted: the hour it ends, so a night counts for the
+    /// morning it ends; but sleep ending from 18:00 on belongs to the night ahead, so it goes to
+    /// the first hour of the next day. A night's early stages, before midnight, then count with
+    /// the rest of that night.
+    static func sleepHour(_ end: Int64) -> Int64 {
+        let h = hour(end - 1)
+        let day = Merger.dayStart(h)
+        return h - day >= sleepDayStartsAt ? Merger.dayEnd(day) : h
+    }
+    /// Sleep from 18:00 counts for the next day.
+    static let sleepDayStartsAt: Int64 = 18 * 3600
 
     /// Shares a running-total record across the hours it covers, in proportion to time.
     @inline(__always) static func spread(_ v: Double, _ start: Int64, _ end: Int64, _ source: Int64, _ add: (Int64, Double) -> Void) {

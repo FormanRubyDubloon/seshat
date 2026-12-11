@@ -266,6 +266,70 @@ public final class AppDatabase: Sendable {
             // A feed file is often rewritten under the same name, so its date is part of what was imported.
             try db.execute(sql: "ALTER TABLE imports ADD COLUMN file_modified REAL")
         }
+        m.registerMigration("v6-devices") { db in
+            // Second brief, step 1. What was a source (one sourceName) is now a device; what was a
+            // device (one HKDevice description) is now hardware. Records, workouts and correlations
+            // point at a device. Ids are kept, so nothing held is renumbered.
+            try db.execute(sql: """
+                ALTER TABLE devices RENAME TO hardware;
+                ALTER TABLE sources RENAME TO devices;
+                ALTER TABLE records RENAME COLUMN device_id TO hardware_id;
+                ALTER TABLE records RENAME COLUMN source_id TO device_id;
+                ALTER TABLE workouts RENAME COLUMN device_id TO hardware_id;
+                ALTER TABLE workouts RENAME COLUMN source_id TO device_id;
+                ALTER TABLE correlations RENAME COLUMN device_id TO hardware_id;
+                ALTER TABLE correlations RENAME COLUMN source_id TO device_id;
+                ALTER TABLE measure_sources RENAME TO measure_devices;
+                ALTER TABLE measure_devices RENAME COLUMN source_id TO device_id;
+
+                -- One row per name as it appears in the export: its source, kind (watch, phone, app,
+                -- unsorted), place inside the source, used, and how many records it has written when.
+                ALTER TABLE devices ADD COLUMN source_id INTEGER;
+                ALTER TABLE devices ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE devices ADD COLUMN used INTEGER NOT NULL DEFAULT 1;
+                ALTER TABLE devices ADD COLUMN record_count INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE devices ADD COLUMN first INTEGER;
+                ALTER TABLE devices ADD COLUMN last INTEGER;
+                ALTER TABLE devices ADD COLUMN kind_reason TEXT;
+                CREATE INDEX devices_source ON devices (source_id, position);
+
+                -- What gets a place in the priority order: one app, or a set of devices of one type.
+                -- Until devices are combined, each device is its own source with the same id, so
+                -- priorities, merged, summaries and boards (keyed by source_id) mean what they did.
+                CREATE TABLE sources (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL,             -- watch, phone, app, unsorted
+                    position INTEGER NOT NULL,
+                    used INTEGER NOT NULL DEFAULT 1,
+                    is_app INTEGER NOT NULL         -- 1: one app; 0: a set of devices
+                );
+                """)
+            try Devices.refreshForV6(db)
+        }
+        m.registerMigration("v7-combined-sources") { db in
+            // Second brief, step 2. Devices of one type become one source, and one order held on
+            // sources and devices replaces the prototype's order per measure.
+            try db.execute(sql: """
+                ALTER TABLE devices ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0;   -- joined a source in a later import; not yet seen
+                ALTER TABLE merged ADD COLUMN device_id INTEGER;                     -- merged.source_id is now the combined source
+                """)
+            try SourceOrder.moveFromPrototype(db)
+            try db.execute(sql: "DROP TABLE priorities")
+            // Everything keyed by source (merges, per-source chart lines) is rebuilt for the combined
+            // sources by v8, which follows.
+        }
+        m.registerMigration("v8-merge-kinds") { db in
+            // Second brief, step 3. Every metric gets a kind and is merged by it.
+            try db.execute(sql: """
+                ALTER TABLE measures ADD COLUMN merge_kind TEXT;        -- total, stretch, daily, readings
+                ALTER TABLE merged ADD COLUMN category TEXT;            -- a sleep stage or other text value, from the device that owns it
+                """)
+            if try Int.fetchOne(db, sql: "SELECT count(*) FROM measure_devices") ?? 0 > 0 {
+                try Merger.mergeAll(db)
+                try Summaries.buildAll(db)
+            }
+        }
         return m
     }
 }

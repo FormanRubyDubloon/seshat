@@ -173,7 +173,7 @@ struct ImportRunView: View {
                 GridRow {
                     FigureTile(label: "Records read", value: Format.millions(s.recordsRead),
                                unit: s.recordsRead >= 1_000_000 ? "million" : nil)
-                    FigureTile(label: "Measures found", value: "\(s.measuresFound)")
+                    FigureTile(label: "Metrics found", value: "\(s.measuresFound)")
                     FigureTile(label: "Sources found", value: "\(s.sourcesFound)")
                     FigureTile(label: "Time left", value: Format.timeLeft(s.secondsLeft).0, unit: Format.timeLeft(s.secondsLeft).1)
                 }
@@ -204,7 +204,7 @@ struct ImportRunView: View {
         case .workoutsAndRoutes where s.stages[.workoutsAndRoutes] != .waiting:
             return "\(s.workoutsRead.formatted()) workouts, \(s.routesDone.formatted()) of \(s.routesTotal.formatted()) routes"
         case .merging where s.stages[.merging] == .done:
-            return "Steps and resting heart rate, by source priority"
+            return "Every metric, by the order in Sources and priorities, goes on in the background, dashboard metrics first"
         default:
             return nil
         }
@@ -286,7 +286,7 @@ struct ImportDoneView: View {
                 GridRow {
                     FigureTile(label: "Records", value: Format.millions(summary.records),
                                unit: summary.records >= 1_000_000 ? "million" : nil)
-                    FigureTile(label: "Measures", value: "\(summary.measures)")
+                    FigureTile(label: "Metrics", value: "\(summary.measures)")
                     FigureTile(label: "Workouts", value: summary.workouts.formatted())
                     FigureTile(label: "Covers", value: "\(summary.yearsCovered)", unit: summary.yearsCovered == 1 ? "year" : "years")
                 }
@@ -295,7 +295,7 @@ struct ImportDoneView: View {
                 HStack {
                     Text("Sources found").font(Theme.sectionTitle)
                     Spacer()
-                    Button("Review Sources and Priorities") { model.settingsItem = .priorities; model.sidebar = .settings }
+                    Button("Review Sources and Priorities") { model.settingsItem = .sources; model.sidebar = .settings }
                         .buttonStyle(.link)
                 }
                 SourcesTable(rows: summary.groupedSources, exportDate: summary.exportDate)

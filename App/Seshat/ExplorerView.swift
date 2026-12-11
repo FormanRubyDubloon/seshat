@@ -36,13 +36,13 @@ struct ExplorerList: View {
             groupList
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("\(shown.count) measures, most records first").font(Theme.body)
+                    Text("\(shown.count) metrics, most records first").font(Theme.body)
                     Spacer()
                     Picker("Range", selection: $range) {
                         ForEach(ChartRange.allCases) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
-                    Button("Sources: Merged") {}.disabled(true).help("Choose sources on a measure's own screen")
+                    Button("Sources: Merged") {}.disabled(true).help("Choose sources on a metric's own screen")
                 }
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.tileGap), count: 3), spacing: Theme.tileGap) {
@@ -58,12 +58,12 @@ struct ExplorerList: View {
         .padding(.horizontal, 22)
         .padding(.top, 14)
         .navigationTitle("Explorer")
-        .searchable(text: $search, placement: .toolbar, prompt: "Search measures")
+        .searchable(text: $search, placement: .toolbar, prompt: "Search metrics")
     }
 
     private var groupList: some View {
         VStack(alignment: .leading, spacing: 2) {
-            groupRow("All measures", model.measures.count, selected: group == nil) { group = nil }
+            groupRow("All metrics", model.measures.count, selected: group == nil) { group = nil }
             ForEach(groups, id: \.0) { g in
                 groupRow(g.0, g.1, selected: group == g.0) { group = g.0 }
             }
@@ -110,7 +110,7 @@ struct MeasureTile: View {
         }
         .tile()
         .contentShape(Rectangle())
-        .task(id: "\(measure.id)-\(range.rawValue)-\(model.mergeVersion)") { await load() }
+        .task(id: "\(measure.id)-\(range.rawValue)-\(model.version(of: measure.id))-\(model.mergeVersion)") { await load() }
     }
 
     private var unitLine: String {

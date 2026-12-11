@@ -16,9 +16,9 @@ final class RecordWriter {
     // Parse-side string table, and per-role maps from string index to row id (-1 = not yet looked up).
     private var strings: [String] = []
     private var measureIDs: [Int64] = []
-    private var sourceIDs: [Int64] = []
-    private var versionIDs: [Int64] = []
     private var deviceIDs: [Int64] = []
+    private var versionIDs: [Int64] = []
+    private var hardwareIDs: [Int64] = []
     private var unitIDs: [Int64] = []
 
     private var measuresSeen = Set<Int64>()
@@ -40,7 +40,7 @@ final class RecordWriter {
         self.progress = progress
         insertRecord = try db.makeStatement(sql: """
             INSERT OR IGNORE INTO records
-              (measure_id, source_id, start, end, value, unit_id, version_id, device_id, created, tz_offset, metadata, import_id)
+              (measure_id, device_id, start, end, value, unit_id, version_id, hardware_id, created, tz_offset, metadata, import_id)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
             """)
         if let row {
@@ -89,9 +89,9 @@ final class RecordWriter {
         strings.append(contentsOf: new)
         let extra = repeatElement(Int64(-1), count: new.count)
         measureIDs.append(contentsOf: extra)
-        sourceIDs.append(contentsOf: extra)
-        versionIDs.append(contentsOf: extra)
         deviceIDs.append(contentsOf: extra)
+        versionIDs.append(contentsOf: extra)
+        hardwareIDs.append(contentsOf: extra)
         unitIDs.append(contentsOf: extra)
     }
 
@@ -133,16 +133,16 @@ final class RecordWriter {
         return id
     }
 
-    private func sourceID(_ index: Int32) throws -> Int64 {
+    private func deviceID(_ index: Int32) throws -> Int64 {
         let i = Int(index)
-        if sourceIDs[i] >= 0 { return sourceIDs[i] }
-        let id = try sourceID(name: strings[i])
-        sourceIDs[i] = id
+        if deviceIDs[i] >= 0 { return deviceIDs[i] }
+        let id = try deviceID(name: strings[i])
+        deviceIDs[i] = id
         return id
     }
 
-    private func sourceID(name: String) throws -> Int64 {
-        let id = try lookup("sources", "name", name)
+    private func deviceID(name: String) throws -> Int64 {
+        let id = try lookup("devices", "name", name)
         sourcesSeen.insert(id)
         return id
     }
@@ -170,24 +170,24 @@ final class RecordWriter {
         return id
     }
 
-    private func deviceID(_ index: Int32) throws -> Int64? {
+    private func hardwareID(_ index: Int32) throws -> Int64? {
         guard index >= 0 else { return nil }
         let i = Int(index)
-        if deviceIDs[i] >= 0 { return deviceIDs[i] }
-        guard let id = try deviceID(description: strings[i]) else { return nil }
-        deviceIDs[i] = id
+        if hardwareIDs[i] >= 0 { return hardwareIDs[i] }
+        guard let id = try hardwareID(description: strings[i]) else { return nil }
+        hardwareIDs[i] = id
         return id
     }
 
-    private func deviceID(description raw: String?) throws -> Int64? {
+    private func hardwareID(description raw: String?) throws -> Int64? {
         guard let raw else { return nil }
         let description = Self.cleanDevice(raw)
-        if let id = try Int64.fetchOne(db, sql: "SELECT id FROM devices WHERE description = ?", arguments: [description]) {
+        if let id = try Int64.fetchOne(db, sql: "SELECT id FROM hardware WHERE description = ?", arguments: [description]) {
             return id
         }
         let f = Self.deviceFields(description)
         try db.execute(sql: """
-            INSERT INTO devices (description, name, manufacturer, model, hardware, software) VALUES (?,?,?,?,?,?)
+            INSERT INTO hardware (description, name, manufacturer, model, hardware, software) VALUES (?,?,?,?,?,?)
             """, arguments: [description, f["name"], f["manufacturer"], f["model"], f["hardware"], f["software"]])
         return db.lastInsertedRowID
     }
@@ -219,13 +219,13 @@ final class RecordWriter {
         var lastStart: Int64 = 0
         for r in records {
             let measure = try measureID(r.measure, unit: r.unit)
-            let source = try sourceID(r.source)
+            let device = try deviceID(r.source)
             let unit = try unitID(r.unit)
             let version = try versionID(r.version)
-            let device = try deviceID(r.device)
+            let hardware = try hardwareID(r.device)
 
             sqlite3_bind_int64(stmt, 1, measure)
-            sqlite3_bind_int64(stmt, 2, source)
+            sqlite3_bind_int64(stmt, 2, device)
             sqlite3_bind_int64(stmt, 3, r.start)
             sqlite3_bind_int64(stmt, 4, r.end)
             if r.text < 0 {
@@ -235,7 +235,7 @@ final class RecordWriter {
             }
             bind(stmt, 6, unit)
             bind(stmt, 7, version)
-            bind(stmt, 8, device)
+            bind(stmt, 8, hardware)
             if r.created == .min { sqlite3_bind_null(stmt, 9) } else { sqlite3_bind_int64(stmt, 9, r.created) }
             sqlite3_bind_int(stmt, 10, Int32(r.tzOffset))
             if let m = r.metadata {
@@ -285,7 +285,7 @@ final class RecordWriter {
         guard let type = e["workoutActivityType"], let sourceName = e["sourceName"],
               let start = e["startDate"].flatMap(ExportDate.parse), let end = e["endDate"].flatMap(ExportDate.parse)
         else { return }
-        let source = try sourceID(name: sourceName)
+        let device = try deviceID(name: sourceName)
         var duration: Double?
         if let d = e["duration"].flatMap(Double.init) {
             switch e["durationUnit"] ?? "min" {
@@ -319,11 +319,11 @@ final class RecordWriter {
             .children.first { $0.name == "FileReference" }?["path"]
             .map { ExportSource.fileName($0) }
         try db.execute(sql: """
-            INSERT OR IGNORE INTO workouts (activity_type, source_id, start, end, version_id, device_id, created, tz_offset,
+            INSERT OR IGNORE INTO workouts (activity_type, device_id, start, end, version_id, hardware_id, created, tz_offset,
               duration, energy_kcal, distance_km, route_file, detail, import_id)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """, arguments: [type, source, start.seconds, end.seconds, try versionID(e["sourceVersion"]),
-                             try deviceID(description: e["device"]), e["creationDate"].flatMap(ExportDate.parse)?.seconds,
+            """, arguments: [type, device, start.seconds, end.seconds, try versionID(e["sourceVersion"]),
+                             try hardwareID(description: e["device"]), e["creationDate"].flatMap(ExportDate.parse)?.seconds,
                              start.offset, duration, energy, distance, routeFile, e.jsonString(), importID])
         if db.changesCount > 0 { workoutsAdded += 1 }
         progress.update { $0.workoutsRead += 1 }
@@ -344,10 +344,10 @@ final class RecordWriter {
               let start = e["startDate"].flatMap(ExportDate.parse), let end = e["endDate"].flatMap(ExportDate.parse)
         else { return }
         try db.execute(sql: """
-            INSERT OR IGNORE INTO correlations (measure_id, source_id, start, end, version_id, device_id, created, tz_offset, detail, import_id)
+            INSERT OR IGNORE INTO correlations (measure_id, device_id, start, end, version_id, hardware_id, created, tz_offset, detail, import_id)
             VALUES (?,?,?,?,?,?,?,?,?,?)
-            """, arguments: [try measureID(identifier: type), try sourceID(name: sourceName), start.seconds, end.seconds,
-                             try versionID(e["sourceVersion"]), try deviceID(description: e["device"]),
+            """, arguments: [try measureID(identifier: type), try deviceID(name: sourceName), start.seconds, end.seconds,
+                             try versionID(e["sourceVersion"]), try hardwareID(description: e["device"]),
                              e["creationDate"].flatMap(ExportDate.parse)?.seconds, start.offset, e.jsonString(), importID])
     }
 

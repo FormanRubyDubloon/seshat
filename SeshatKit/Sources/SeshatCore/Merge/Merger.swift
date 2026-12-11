@@ -1,40 +1,47 @@
 import Foundation
 import GRDB
 
-/// The measures the prototype merges properly. Every other measure shows its first source only.
+/// The metrics that can be checked against Apple Health on the check screen.
 public enum MergedMeasure: String, CaseIterable, Sendable, Identifiable {
     case steps = "HKQuantityTypeIdentifierStepCount"
     case restingHeartRate = "HKQuantityTypeIdentifierRestingHeartRate"
+    case activeEnergy = "HKQuantityTypeIdentifierActiveEnergyBurned"
+    case sleep = "HKCategoryTypeIdentifierSleepAnalysis"
+    case heartRate = "HKQuantityTypeIdentifierHeartRate"
 
     public var id: String { rawValue }
     public var title: String {
         switch self {
         case .steps: "Steps"
         case .restingHeartRate: "Resting Heart Rate"
+        case .activeEnergy: "Active Energy"
+        case .sleep: "Sleep"
+        case .heartRate: "Heart Rate"
+        }
+    }
+    /// The figure compared, in Apple Health's terms.
+    public var figure: String {
+        switch self {
+        case .steps: "the day's total"
+        case .restingHeartRate: "the day's value"
+        case .activeEnergy: "the day's total"
+        case .sleep: "time asleep, for the night ending that morning"
+        case .heartRate: "the day's average"
         }
     }
     public var unit: String {
         switch self {
         case .steps: "steps"
-        case .restingHeartRate: "bpm"
+        case .restingHeartRate, .heartRate: "bpm"
+        case .activeEnergy: "kcal"
+        case .sleep: "min"
         }
     }
+    public var kind: MergeKind { MergeKind.of(rawValue) }
 }
 
-/// One source's place in a measure's priority order.
-public struct PriorityRow: Sendable, Identifiable, Hashable {
-    public var id: Int64 { sourceID }
-    public var sourceID: Int64
-    public var name: String
-    public var kind: String
-    public var position: Int
-    public var used: Bool
-    public var recordCount: Int
-    public var first: Date?
-    public var last: Date?
-}
-
-/// Merges sources into one series per measure, as Apple Health does, using a priority order.
+/// Merges sources into one series per metric, as Apple Health does, using the one priority order
+/// turned into a flat list of devices (`SourceOrder.flatOrder`), by the metric's kind (`MergeKind`).
 ///
 /// Steps (a running total): time is cut into quarter hours. Each quarter hour takes the highest
 /// source with a record touching it, and counts only that source's steps there, each record in
@@ -53,110 +60,28 @@ public enum Merger {
         return c
     }()
 
-    // MARK: Priorities
+    // MARK: Order
 
-    /// Wearables that are not Apple Watches. Used only for the starting order.
-    static let knownWearables = ["whoop", "oura", "garmin", "fitbit", "polar", "coros", "suunto", "withings", "amazfit", "ultrahuman"]
-
-    /// The starting order: watches first, then phones, then other wearables, then other apps.
-    /// Apple Health puts Apple devices above apps; a real export checked against the Health app
-    /// matched only with the fitness band below the phone.
-    /// Within each group, the source with the most recent records comes first.
-    static func defaultOrder(_ rows: [PriorityRow]) -> [PriorityRow] {
-        func group(_ r: PriorityRow) -> Int {
-            if r.kind == "watch" { return 0 }
-            let lower = r.name.lowercased()
-            if r.kind == "phone" { return 1 }
-            if knownWearables.contains(where: { lower.contains($0) }) { return 2 }
-            return 3
-        }
-        return rows.sorted {
-            let (a, b) = (group($0), group($1))
-            if a != b { return a < b }
-            let (la, lb) = ($0.last ?? .distantPast, $1.last ?? .distantPast)
-            if la != lb { return la > lb }
-            return $0.recordCount > $1.recordCount
-        }
-    }
-
-    /// The order for a measure, creating it (or adding newly seen sources at the end) if needed.
-    public static func priorities(_ measure: MergedMeasure, in database: AppDatabase) throws -> [PriorityRow] {
-        try database.pool.write { db in try ensurePriorities(measure, db) }
-    }
-
-    @discardableResult
-    static func ensurePriorities(_ measure: MergedMeasure, _ db: Database) throws -> [PriorityRow] {
-        guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else {
-            return []
-        }
-        return try ensurePriorities(measureID: measureID, db)
-    }
-
-    /// The order for any measure. Measures the prototype doesn't merge use it to pick a source.
+    /// The sources with records for a measure, in the one order.
     public static func priorities(measureID: Int64, in database: AppDatabase) throws -> [PriorityRow] {
-        try database.pool.write { db in try ensurePriorities(measureID: measureID, db) }
-    }
-
-    @discardableResult
-    static func ensurePriorities(measureID: Int64, _ db: Database) throws -> [PriorityRow] {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT s.id, s.name, s.kind, ms.record_count, ms.first, ms.last, p.position, p.used
-            FROM measure_sources ms
-            JOIN sources s ON s.id = ms.source_id
-            LEFT JOIN priorities p ON p.measure_id = ms.measure_id AND p.source_id = ms.source_id
-            WHERE ms.measure_id = ?
-            """, arguments: [measureID])
-        func date(_ v: Int64?) -> Date? { v.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
-        var placed: [PriorityRow] = []
-        var unplaced: [PriorityRow] = []
-        for row in rows {
-            let p = PriorityRow(sourceID: row["id"], name: (row["name"] as String).trimmingCharacters(in: .whitespaces),
-                                kind: row["kind"] ?? "app", position: row["position"] ?? Int.max,
-                                used: (row["used"] as Int?).map { $0 != 0 } ?? true,
-                                recordCount: row["record_count"], first: date(row["first"]), last: date(row["last"]))
-            if row["position"] as Int? == nil { unplaced.append(p) } else { placed.append(p) }
-        }
-        guard !unplaced.isEmpty else { return placed.sorted { $0.position < $1.position } }
-        // First time: the whole default order. Later imports: new sources join at the end, in default order.
-        let ordered = placed.isEmpty ? defaultOrder(unplaced) : placed.sorted { $0.position < $1.position } + defaultOrder(unplaced)
-        try savePriorities(measureID: measureID, ordered, db)
-        return ordered.enumerated().map { i, r in var r = r; r.position = i; return r }
-    }
-
-    static func savePriorities(measureID: Int64, _ rows: [PriorityRow], _ db: Database) throws {
-        try db.execute(sql: "DELETE FROM priorities WHERE measure_id = ?", arguments: [measureID])
-        for (i, r) in rows.enumerated() {
-            try db.execute(sql: "INSERT INTO priorities (measure_id, source_id, position, used) VALUES (?,?,?,?)",
-                           arguments: [measureID, r.sourceID, i, r.used])
-        }
-    }
-
-    /// Saves a new order (and "used" ticks) and re-merges that measure only.
-    public static func setPriorities(_ measure: MergedMeasure, _ rows: [PriorityRow], in database: AppDatabase) throws {
-        try database.pool.write { db in
-            guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return }
-            try savePriorities(measureID: measureID, rows, db)
-            try merge(measure, db)
-            try Summaries.build(measureID: measureID, db)
-        }
-    }
-
-    /// Puts a measure back to the starting order, with every source used.
-    public static func resetPriorities(_ measure: MergedMeasure, in database: AppDatabase) throws {
-        try database.pool.write { db in
-            guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return }
-            try db.execute(sql: "DELETE FROM priorities WHERE measure_id = ?", arguments: [measureID])
-            try ensurePriorities(measure, db)
-            try merge(measure, db)
-            try Summaries.build(measureID: measureID, db)
-        }
+        try database.pool.read { db in try SourceOrder.order(db, measureID: measureID) }
     }
 
     // MARK: Merging
 
-    /// Merges every merged measure. Called at the end of each import.
+    /// The rule readings are merged by. See `ReadingsRule`.
+    public static var readingsRule: ReadingsRule = .keepAll
+
+    /// Merges every metric by the one order. Called at the end of each import and after any change
+    /// to the order.
     public static func mergeAll(_ db: Database) throws {
-        for m in MergedMeasure.allCases { try merge(m, db) }
+        let order = try SourceOrder.flatOrder(db)
+        try db.execute(sql: "DELETE FROM merged")
+        for row in try Row.fetchAll(db, sql: """
+            SELECT id, identifier FROM measures WHERE kind != 'correlation' AND id IN (SELECT measure_id FROM measure_devices)
+            """) {
+            try merge(measureID: row[0], identifier: row[1], order: order, clear: false, db)
+        }
     }
 
     public static func merge(_ measure: MergedMeasure, in database: AppDatabase) throws {
@@ -164,13 +89,36 @@ public enum Merger {
     }
 
     static func merge(_ measure: MergedMeasure, _ db: Database) throws {
-        let order = try ensurePriorities(measure, db)
-        guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return }
-        try db.execute(sql: "DELETE FROM merged WHERE measure_id = ?", arguments: [measureID])
-        let used = order.filter(\.used)
-        switch measure {
-        case .steps: try mergeTotal(measureID: measureID, sources: used.map(\.sourceID), db)
-        case .restingHeartRate: try mergeDaily(measureID: measureID, sources: used.map(\.sourceID), db)
+        guard let id = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return }
+        try merge(measureID: id, db)
+    }
+
+    /// Merges one metric by the one order.
+    public static func merge(measureID: Int64, _ db: Database) throws {
+        guard let row = try Row.fetchOne(db, sql: "SELECT identifier, kind FROM measures WHERE id = ?", arguments: [measureID]),
+              (row["kind"] as String) != MeasureKind.correlation.rawValue else { return }
+        try merge(measureID: measureID, identifier: row["identifier"], order: try SourceOrder.flatOrder(db), clear: true, db)
+    }
+
+    /// Merges one metric by `order`, a flat list of devices, highest first (section 5 of the second
+    /// brief). Devices left out of the list are left out of the merge.
+    static func merge(_ measure: MergedMeasure, order: [Int64], _ db: Database) throws {
+        guard let id = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return }
+        try merge(measureID: id, identifier: measure.rawValue, order: order, clear: true, db)
+    }
+
+    static func merge(measureID: Int64, identifier: String, order: [Int64], clear: Bool, _ db: Database) throws {
+        if clear { try db.execute(sql: "DELETE FROM merged WHERE measure_id = ?", arguments: [measureID]) }
+        let kind = MergeKind.of(identifier)
+        try db.execute(sql: "UPDATE measures SET merge_kind = ? WHERE id = ?", arguments: [kind.rawValue, measureID])
+        let withRecords = Set(try Int64.fetchAll(db, sql: "SELECT device_id FROM measure_devices WHERE measure_id = ?", arguments: [measureID]))
+        let devices = order.filter(withRecords.contains)
+        let sourceOf = try Devices.sourceOf(db)
+        switch kind {
+        case .total: try mergeTotal(measureID: measureID, devices: devices, sourceOf: sourceOf, db)
+        case .daily: try mergeDaily(measureID: measureID, devices: devices, sourceOf: sourceOf, db)
+        case .readings: try mergeReadings(measureID: measureID, devices: devices, sourceOf: sourceOf, rule: readingsRule, db)
+        case .stretch: try mergeStretch(measureID: measureID, identifier: identifier, devices: devices, sourceOf: sourceOf, db)
         }
     }
 
@@ -188,15 +136,16 @@ public enum Merger {
 
     static func floorDiv(_ a: Int64, _ b: Int64) -> Int64 { a >= 0 ? a / b : -((-a + b - 1) / b) }
 
-    private static func mergeTotal(measureID: Int64, sources: [Int64], _ db: Database) throws {
-        var owner: [Int64: Int] = [:]   // slot -> rank of the source that has it
-        let insert = try db.makeStatement(sql: "INSERT INTO merged (measure_id, start, end, value, source_id, record_id) VALUES (?,?,?,?,?,?)")
-        for (rank, source) in sources.enumerated() {
+    private static func mergeTotal(measureID: Int64, devices: [Int64], sourceOf: [Int64: Int64], _ db: Database) throws {
+        var owner: [Int64: Int] = [:]   // slot -> rank of the device that has it
+        let insert = try db.makeStatement(sql: "INSERT INTO merged (measure_id, start, end, value, source_id, device_id, record_id) VALUES (?,?,?,?,?,?,?)")
+        for (rank, device) in devices.enumerated() {
+            let source = sourceOf[device] ?? device
             let records = try Row.fetchAll(db, sql: """
                 SELECT id, start, end, value FROM records
-                WHERE measure_id = ? AND source_id = ? AND typeof(value) IN ('real', 'integer')
+                WHERE measure_id = ? AND device_id = ? AND typeof(value) IN ('real', 'integer')
                 ORDER BY start
-                """, arguments: [measureID, source]).map { (id: $0[0] as Int64, start: $0[1] as Int64, end: $0[2] as Int64, value: $0[3] as Double) }
+                """, arguments: [measureID, device]).map { (id: $0[0] as Int64, start: $0[1] as Int64, end: $0[2] as Int64, value: $0[3] as Double) }
             // Claim every free slot this source touches. Higher sources have already claimed theirs.
             for r in records {
                 for k in slots(r.start, max(r.start, r.end)) where owner[k] == nil { owner[k] = rank }
@@ -206,7 +155,7 @@ public enum Merger {
                 let length = r.end - r.start
                 if length <= 0 {
                     if owner[floorDiv(r.start, slotLength)] == rank {
-                        try insert.execute(arguments: [measureID, r.start, r.start, r.value, source, r.id])
+                        try insert.execute(arguments: [measureID, r.start, r.start, r.value, source, device, r.id])
                     }
                     continue
                 }
@@ -214,7 +163,7 @@ public enum Merger {
                 var runEnd: Int64 = 0
                 func flush() throws {
                     guard let a = runStart, runEnd > a else { runStart = nil; return }
-                    try insert.execute(arguments: [measureID, a, runEnd, r.value * Double(runEnd - a) / Double(length), source, r.id])
+                    try insert.execute(arguments: [measureID, a, runEnd, r.value * Double(runEnd - a) / Double(length), source, device, r.id])
                     runStart = nil
                 }
                 for k in slots(r.start, r.end) {
@@ -231,27 +180,130 @@ public enum Merger {
         }
     }
 
-    private static func mergeDaily(measureID: Int64, sources: [Int64], _ db: Database) throws {
-        let rank = Dictionary(uniqueKeysWithValues: sources.enumerated().map { ($1, $0) })
-        // day start -> (rank, source, sum, count)
-        var best: [Int64: (rank: Int, source: Int64, sum: Double, count: Int)] = [:]
+    private static func mergeDaily(measureID: Int64, devices: [Int64], sourceOf: [Int64: Int64], _ db: Database) throws {
+        let rank = Dictionary(uniqueKeysWithValues: devices.enumerated().map { ($1, $0) })
+        // day start -> (rank, device, sum, count)
+        var best: [Int64: (rank: Int, device: Int64, sum: Double, count: Int)] = [:]
         let cursor = try Row.fetchCursor(db, sql: """
-            SELECT source_id, start, value FROM records WHERE measure_id = ? AND typeof(value) IN ('real', 'integer')
+            SELECT device_id, start, value FROM records WHERE measure_id = ? AND typeof(value) IN ('real', 'integer')
             """, arguments: [measureID])
         while let row = try cursor.next() {
-            let source: Int64 = row[0], start: Int64 = row[1], value: Double = row[2]
-            guard let r = rank[source] else { continue }
+            let device: Int64 = row[0], start: Int64 = row[1], value: Double = row[2]
+            guard let r = rank[device] else { continue }
             let day = dayStart(start)
             if let b = best[day] {
-                if r < b.rank { best[day] = (r, source, value, 1) } else if r == b.rank { best[day] = (r, source, b.sum + value, b.count + 1) }
+                if r < b.rank { best[day] = (r, device, value, 1) } else if r == b.rank { best[day] = (r, device, b.sum + value, b.count + 1) }
             } else {
-                best[day] = (r, source, value, 1)
+                best[day] = (r, device, value, 1)
             }
         }
-        let insert = try db.makeStatement(sql: "INSERT INTO merged (measure_id, start, end, value, source_id) VALUES (?,?,?,?,?)")
+        let insert = try db.makeStatement(sql: "INSERT INTO merged (measure_id, start, end, value, source_id, device_id) VALUES (?,?,?,?,?,?)")
         for (day, b) in best.sorted(by: { $0.key < $1.key }) {
-            try insert.execute(arguments: [measureID, day, dayEnd(day), b.sum / Double(b.count), b.source])
+            try insert.execute(arguments: [measureID, day, dayEnd(day), b.sum / Double(b.count), sourceOf[b.device] ?? b.device, b.device])
         }
+    }
+
+    /// Readings: every reading from every used device, except that in a minute where two devices
+    /// have readings, only the higher one's are kept (`.higherSourcePerMinute`), or every reading
+    /// (`.keepAll`). Text values (stand hours, events) are kept as their text, with a value of 1.
+    private static func mergeReadings(measureID: Int64, devices: [Int64], sourceOf: [Int64: Int64], rule: ReadingsRule, _ db: Database) throws {
+        let rank = Dictionary(uniqueKeysWithValues: devices.enumerated().map { ($1, $0) })
+        let insert = try db.makeStatement(sql: """
+            INSERT INTO merged (measure_id, start, end, value, source_id, device_id, record_id, category) VALUES (?,?,?,?,?,?,?,?)
+            """)
+        struct R { var id: Int64, device: Int64, start: Int64, end: Int64, value: DatabaseValue, rank: Int }
+        var minute: Int64 = .min
+        var group: [R] = []
+        func flush() throws {
+            guard !group.isEmpty else { return }
+            let best = group.map(\.rank).min()!
+            for r in group where rule == .keepAll || r.rank == best {
+                let number: Double? = Double.fromDatabaseValue(r.value)
+                let text: String? = number == nil ? String.fromDatabaseValue(r.value) : nil
+                try insert.execute(arguments: [measureID, r.start, r.end, number ?? 1, sourceOf[r.device] ?? r.device, r.device, r.id, text])
+            }
+            group.removeAll(keepingCapacity: true)
+        }
+        let cursor = try Row.fetchCursor(db, sql: "SELECT id, device_id, start, end, value FROM records WHERE measure_id = ? ORDER BY start", arguments: [measureID])
+        while let row = try cursor.next() {
+            let device: Int64 = row[1]
+            guard let r = rank[device] else { continue }
+            let start: Int64 = row[2]
+            let m = floorDiv(start, 60)
+            if m != minute { try flush(); minute = m }
+            group.append(R(id: row[0], device: device, start: start, end: row[3], value: row[4], rank: r))
+        }
+        try flush()
+    }
+
+    /// Which layer of a stretch metric a record belongs to. Sleep has three that are merged apart:
+    /// asleep (with stages), awake, and time in bed. Other stretches have one.
+    ///
+    /// Awake is apart from asleep because that is what matches the Health app: a watch's short
+    /// awake spells do not hide a band's sleep at the same moments.
+    static func layer(_ identifier: String, _ value: String?) -> Int {
+        guard identifier == Summaries.sleepIdentifier else { return 0 }
+        switch value {
+        case "HKCategoryValueSleepAnalysisInBed": return 1
+        case "HKCategoryValueSleepAnalysisAwake": return 2
+        default: return 0
+        }
+    }
+
+    /// Stretches of time: each moment belongs to the highest device that covers it, and its value
+    /// (a sleep stage, awake) comes from that device. Merged in exact time, not quarter hours.
+    /// The merged value is the piece's length in minutes.
+    private static func mergeStretch(measureID: Int64, identifier: String, devices: [Int64], sourceOf: [Int64: Int64], _ db: Database) throws {
+        let insert = try db.makeStatement(sql: """
+            INSERT INTO merged (measure_id, start, end, value, source_id, device_id, record_id, category) VALUES (?,?,?,?,?,?,?,?)
+            """)
+        var owned: [Int: [(Int64, Int64)]] = [:]   // layer -> disjoint, sorted stretches already taken
+        for device in devices {
+            let source = sourceOf[device] ?? device
+            for row in try Row.fetchAll(db, sql: """
+                SELECT id, start, end, value FROM records WHERE measure_id = ? AND device_id = ? AND end > start ORDER BY start
+                """, arguments: [measureID, device]) {
+                let id: Int64 = row[0], start: Int64 = row[1], end: Int64 = row[2]
+                let value: String? = String.fromDatabaseValue(row[3])
+                let l = layer(identifier, value)
+                // Higher devices' stretches are taken, and so are this device's earlier ones, so a
+                // device's own overlapping records count once.
+                for (a, b) in subtract((start, end), owned[l] ?? []) {
+                    try insert.execute(arguments: [measureID, a, b, Double(b - a) / 60, source, device, id, value])
+                }
+                add((start, end), to: &owned[l, default: []])
+            }
+        }
+    }
+
+    /// Adds a stretch to a sorted, disjoint list, joining any it touches.
+    static func add(_ span: (Int64, Int64), to list: inout [(Int64, Int64)]) {
+        var lo = 0, hi = list.count
+        while lo < hi { let mid = (lo + hi) / 2; if list[mid].1 < span.0 { lo = mid + 1 } else { hi = mid } }
+        var end = lo
+        var joined = span
+        while end < list.count, list[end].0 <= span.1 {
+            joined = (min(joined.0, list[end].0), max(joined.1, list[end].1))
+            end += 1
+        }
+        list.replaceSubrange(lo..<end, with: [joined])
+    }
+
+    /// The parts of `span` that none of `owned` (sorted, disjoint) covers.
+    static func subtract(_ span: (Int64, Int64), _ owned: [(Int64, Int64)]) -> [(Int64, Int64)] {
+        var out: [(Int64, Int64)] = []
+        var cursor = span.0
+        // First stretch that ends after the span starts.
+        var lo = 0, hi = owned.count
+        while lo < hi { let mid = (lo + hi) / 2; if owned[mid].1 <= span.0 { lo = mid + 1 } else { hi = mid } }
+        var i = lo
+        while i < owned.count, owned[i].0 < span.1 {
+            if owned[i].0 > cursor { out.append((cursor, owned[i].0)) }
+            cursor = max(cursor, owned[i].1)
+            i += 1
+        }
+        if cursor < span.1 { out.append((cursor, span.1)) }
+        return out
     }
 
     // MARK: Days

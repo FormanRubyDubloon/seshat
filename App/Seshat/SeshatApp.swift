@@ -76,12 +76,15 @@ struct Sidebar: View {
             ForEach([SidebarItem.home, .dashboard, .explorer, .experiments, .logEntry]) { row($0) }
         }
         .safeAreaInset(edge: .bottom) {
-            // Connections and Settings sit at the foot of the sidebar.
-            List(selection: $selection) {
-                ForEach([SidebarItem.connections, .settings]) { row($0) }
+            // Connections and Settings sit at the foot of the sidebar, under any re-merge going on.
+            VStack(spacing: 0) {
+                RemergeStatus().padding(.horizontal, 16).padding(.bottom, 6)
+                List(selection: $selection) {
+                    ForEach([SidebarItem.connections, .settings]) { row($0) }
+                }
+                .scrollDisabled(true)
+                .frame(height: 76)
             }
-            .scrollDisabled(true)
-            .frame(height: 76)
         }
         .navigationTitle("Seshat")
     }

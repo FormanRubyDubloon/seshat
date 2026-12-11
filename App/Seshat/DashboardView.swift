@@ -249,7 +249,7 @@ struct DashboardTile: View {
         .onHover { hovering = $0 }
         .modifier(TileDrag(dash: dash, tile: tile))
         .help(dash.editing || isWorkouts ? "" : "Open \(title)")
-        .task(id: "\(tile.measureID)-\(range.rawValue)-\(dash.sourceID ?? 0)-\(model.mergeVersion)-\(dash.version)") { await load() }
+        .task(id: "\(tile.measureID)-\(range.rawValue)-\(dash.sourceID ?? 0)-\(model.version(of: tile.measureID))-\(dash.version)") { await load() }
     }
 
     private var editBar: some View {
@@ -284,7 +284,7 @@ struct DashboardTile: View {
     private var title: String {
         if isWorkouts { return "Workouts" }
         if paired != nil { return "Blood pressure" }
-        return measure?.name ?? "A removed measure"
+        return measure?.name ?? "A removed metric"
     }
 
     private var unit: String { measure?.displayUnit ?? "" }
@@ -337,7 +337,7 @@ struct DashboardTile: View {
         }
         if dash.sourceID != nil { return names[0] }
         if isWorkouts { return list(names) + (names.count > 1 ? ", matched" : "") }
-        if measure?.merged != nil { return names.count > 1 ? list(names) + ", merged" : names[0] }
+        if measure != nil { return names.count > 1 ? list(names) + ", merged" : names[0] }
         return names[0]
     }
 
@@ -471,7 +471,7 @@ struct AddChartSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Add Chart").font(Theme.sectionTitle)
-            TextField("Search measures", text: $search).textFieldStyle(.roundedBorder)
+            TextField("Search metrics", text: $search).textFieldStyle(.roundedBorder)
             List(shown, id: \.0) { m in
                 Button { pick(m.0) } label: {
                     HStack {

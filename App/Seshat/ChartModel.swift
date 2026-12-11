@@ -1,6 +1,12 @@
 import SwiftUI
 import SeshatCore
 
+/// One device of a combined source, which can be drawn on its own.
+struct LineDevice: Identifiable, Hashable {
+    var id: Int64
+    var name: String
+}
+
 /// One source drawn on its own, when the user picks sources.
 struct SourceLine: Identifiable {
     var id: Int64
@@ -61,9 +67,12 @@ final class ChartModel {
     private(set) var overlayDomain: ClosedRange<Double> = 0...1
     private(set) var stats: MeasureStats?
     private(set) var sources: [PriorityRow] = []
+    /// The devices of each combined source that recorded this metric, in their inner order.
+    private(set) var devicesOf: [Int64: [LineDevice]] = [:]
 
     var overlay: MeasureListItem? { didSet { refresh(force: true) } }
-    /// nil: all sources, merged. Otherwise the sources drawn one line each.
+    /// nil: all sources, merged. Otherwise the sources drawn one line each: a source's id, or
+    /// minus a device's id for one device of a combined source.
     var chosenSources: Set<Int64>? { didSet { refresh(force: true) } }
     var pointer: Date?
 
@@ -90,8 +99,7 @@ final class ChartModel {
         let start = max(a, b.addingTimeInterval(-90 * 86400))
         domain = start...b
         grouping = .day
-        sources = (try? Merger.priorities(measureID: measure.id, in: database)) ?? []
-        sourceNames = Dictionary(sources.map { ($0.sourceID, $0.name) }, uniquingKeysWith: { a, _ in a })
+        loadSources()
         history = (try? database.pool.read { db in
             try ChartData.points(measure, sourceID: 0, resolution: .summary(.month), from: a, to: b, in: db)
         }) ?? []
@@ -101,8 +109,20 @@ final class ChartModel {
     func sourceName(_ id: Int64) -> String { sourceNames[id] ?? "Unknown source" }
 
     func reloadSources() {
+        loadSources()
+    }
+
+    private func loadSources() {
         sources = (try? Merger.priorities(measureID: measure.id, in: database)) ?? []
-        sourceNames = Dictionary(sources.map { ($0.sourceID, $0.name) }, uniquingKeysWith: { a, _ in a })
+        devicesOf = ((try? SourceOrder.combinedDevices(measureID: measure.id, in: database)) ?? [:])
+            .mapValues { $0.map { LineDevice(id: $0.id, name: $0.name) } }
+        var names = Dictionary(sources.map { ($0.sourceID, $0.name) }, uniquingKeysWith: { a, _ in a })
+        for devices in devicesOf.values { for d in devices { names[-d.id] = d.name } }
+        sourceNames = names
+        if let chosen = chosenSources {
+            let known = Set(names.keys)
+            if !chosen.isSubset(of: known) { chosenSources = chosen.intersection(known) }
+        }
     }
 
     // MARK: Moving the view
@@ -239,14 +259,15 @@ final class ChartModel {
         }
         let from = domain.lowerBound.addingTimeInterval(-span), to = domain.upperBound.addingTimeInterval(span)
         let m = measure, overlay = overlay, chosen = chosenSources
-        let rows = sources
+        // Each chosen line in the priority order: a source, then its chosen devices.
+        let lineIDs = sources.flatMap { [$0.sourceID] + (devicesOf[$0.sourceID] ?? []).map { -$0.id } }
         do {
             let (main, lines, over, events) = try database.pool.read { db -> ([ChartPoint], [(Int64, [ChartPoint])], [ChartPoint], [ChartEvent]) in
                 let main = chosen == nil ? try ChartData.points(m, sourceID: 0, resolution: res, from: from, to: to, in: db) : []
                 var lines: [(Int64, [ChartPoint])] = []
                 if let chosen {
-                    for r in rows where chosen.contains(r.sourceID) {
-                        lines.append((r.sourceID, try ChartData.points(m, sourceID: r.sourceID, resolution: res, from: from, to: to, in: db)))
+                    for id in lineIDs where chosen.contains(id) {
+                        lines.append((id, try ChartData.points(m, sourceID: id, resolution: res, from: from, to: to, in: db)))
                     }
                 }
                 // The overlay uses the same size, so both lines have matching points.

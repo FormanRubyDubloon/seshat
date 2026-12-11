@@ -36,7 +36,9 @@ final class DashboardModel {
 
     /// Reads boards again, making the starting boards if there are none yet.
     func reload() {
-        try? database.pool.write { try Boards.createStartingBoards($0) }
+        if ((try? database.pool.read { try Boards.all($0) }) ?? []).isEmpty {
+            try? database.pool.write { try Boards.createStartingBoards($0) }
+        }
         boards = (try? database.pool.read { try Boards.all($0) }) ?? []
         sources = (try? database.pool.read { try Boards.sources($0) }) ?? []
         let saved = (UserDefaults.standard.object(forKey: "dashboardBoard") as? Int).map(Int64.init)
@@ -50,8 +52,30 @@ final class DashboardModel {
         tiles = (try? database.pool.read { try Boards.tiles(board: id, $0) }) ?? []
     }
 
-    private func write(_ change: (DatabaseConnection) throws -> Void) {
-        do { try database.pool.write(change) } catch { NSLog("Seshat dashboard: \(error)") }
+    @ObservationIgnored private let writer = DispatchQueue(label: "Seshat dashboard writes")
+
+    /// Writes a change off the main thread, in order, then runs `then` on the main thread. A
+    /// background re-merge holds the database's one writer for a few seconds at a time, so a
+    /// write made here on the main thread could hold up the screen until then. Changes show at
+    /// once from memory where they can.
+    private func write(_ change: @escaping @Sendable (DatabaseConnection) throws -> Void, then: @escaping @MainActor () -> Void = {}) {
+        let database = self.database
+        writer.async {
+            do { try database.pool.write(change) } catch { NSLog("Seshat dashboard: \(error)") }
+            DispatchQueue.main.async { MainActor.assumeIsolated { then() } }
+        }
+    }
+
+    private func readBoards() {
+        boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+    }
+
+    private func changeBoard(_ id: Int64, _ change: (inout Board) -> Void) {
+        if let i = boards.firstIndex(where: { $0.id == id }) { change(&boards[i]) }
+    }
+
+    private func changeTile(_ id: Int64, _ change: (inout Tile) -> Void) {
+        if let i = tiles.firstIndex(where: { $0.id == id }) { change(&tiles[i]) }
     }
 
     // MARK: Boards
@@ -63,37 +87,39 @@ final class DashboardModel {
         let taken = Set(boards.map(\.name))
         var name = "New Board", n = 2
         while taken.contains(name) { name = "New Board \(n)"; n += 1 }
-        write { id = try Boards.addBoard(named: name, $0) }
-        boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+        // Written here, as the new board's id is needed straight away. Adding a board is rare.
+        do { id = try database.pool.write { try Boards.addBoard(named: name, $0) } } catch { NSLog("Seshat dashboard: \(error)") }
+        readBoards()
         currentID = id
         return id
     }
 
     func rename(_ board: Int64, to name: String) {
-        write { try Boards.rename(board: board, to: name, $0) }
-        boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+        changeBoard(board) { $0.name = name }
+        write({ try Boards.rename(board: board, to: name, $0) }, then: readBoards)
     }
 
     func remove(_ board: Int64) {
         guard boards.count > 1 else { return }
         let index = boards.firstIndex { $0.id == board } ?? 0
-        write { try Boards.remove(board: board, $0) }
-        boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+        boards.removeAll { $0.id == board }
         if currentID == board { currentID = boards[max(0, min(index, boards.count - 1))].id }
+        write({ try Boards.remove(board: board, $0) }, then: readBoards)
     }
 
     func move(_ board: Int64, by offset: Int) {
         guard let i = boards.firstIndex(where: { $0.id == board }) else { return }
-        write { try Boards.move(board: board, to: i + offset, $0) }
-        boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+        let to = i + offset
+        if boards.indices.contains(to) { boards.swapAt(i, to) }
+        write({ try Boards.move(board: board, to: to, $0) }, then: readBoards)
     }
 
     var range: ChartRange {
         get { current.flatMap { ChartRange(rawValue: $0.range) } ?? .month }
         set {
             guard let id = currentID else { return }
-            write { try Boards.setRange(board: id, newValue.rawValue, $0) }
-            boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+            changeBoard(id) { $0.range = newValue.rawValue }
+            write({ try Boards.setRange(board: id, newValue.rawValue, $0) }, then: readBoards)
         }
     }
 
@@ -101,8 +127,8 @@ final class DashboardModel {
         get { current?.sourceID }
         set {
             guard let id = currentID else { return }
-            write { try Boards.setSource(board: id, newValue, $0) }
-            boards = (try? database.pool.read { try Boards.all($0) }) ?? boards
+            changeBoard(id) { $0.sourceID = newValue }
+            write({ try Boards.setSource(board: id, newValue, $0) }, then: readBoards)
         }
     }
 
@@ -115,24 +141,25 @@ final class DashboardModel {
 
     func add(measureID: Int64, to board: Int64? = nil) {
         guard let target = board ?? currentID else { return }
-        write { try Boards.append(measureID: measureID, to: target, $0) }
-        if target == currentID { loadTiles() }
+        write({ try Boards.append(measureID: measureID, to: target, $0) }) { [self] in
+            if target == currentID { loadTiles() }
+        }
     }
 
     func remove(tile: Int64) {
-        write { try Boards.remove(tile: tile, $0) }
-        loadTiles()
+        tiles.removeAll { $0.id == tile }
+        write({ try Boards.remove(tile: tile, $0) }, then: loadTiles)
     }
 
     func resize(_ tile: Tile) {
         let (w, h) = tile.nextSize
-        write { try Boards.resize(tile: tile.id, width: w, height: h, $0) }
-        loadTiles()
+        changeTile(tile.id) { $0.width = w; $0.height = h }
+        write({ try Boards.resize(tile: tile.id, width: w, height: h, $0) }, then: loadTiles)
     }
 
     func pin(_ tile: Tile, _ range: ChartRange?) {
-        write { try Boards.pin(tile: tile.id, range: range?.rawValue, $0) }
-        loadTiles()
+        changeTile(tile.id) { $0.pinnedRange = range?.rawValue }
+        write({ try Boards.pin(tile: tile.id, range: range?.rawValue, $0) }, then: loadTiles)
     }
 
     /// While dragging: puts the dragged tile where `target` is, and the others make room.

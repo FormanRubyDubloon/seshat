@@ -13,7 +13,7 @@ public enum ImportStage: Int, CaseIterable, Sendable, Codable {
         case .unpacking: "Unpacking the export"
         case .records: "Reading and storing records"
         case .workoutsAndRoutes: "Reading workouts and routes"
-        case .merging: "Merging sources for each measure"
+        case .merging: "Merging sources for each metric"
         case .summaries: "Preparing summaries so charts open quickly"
         }
     }

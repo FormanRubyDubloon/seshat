@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import SeshatCore
 
 // Command-line import, for timing the import on real data without the app.
@@ -20,16 +21,80 @@ let database = try AppDatabase(url: dbURL)
 
 // `seshat-import merge [--db path]`: re-merge and print the days worth checking.
 if input == "merge" {
-    for m in MergedMeasure.allCases {
-        let t = Date()
-        try Merger.merge(m, in: database)
-        print("\(m.title): merged in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
-        for p in try Merger.priorities(m, in: database) {
-            print("  \(p.position + 1). \(p.name) [\(p.kind)] \(p.recordCount) records\(p.used ? "" : " (not used)")")
+    let devices = try Devices.all(in: database)
+    print("The one order:")
+    for p in try SourceOrder.order(in: database) {
+        print("  \(p.position + 1). \(p.name) [\(p.kind)] \(p.deviceCount) device\(p.deviceCount == 1 ? "" : "s"), \(p.recordCount) records\(p.used ? "" : " (not used)")")
+        if !p.isApp {
+            for d in devices where d.sourceID == p.sourceID {
+                print("       \(d.position + 1). \(d.name.trimmingCharacters(in: .whitespaces)) \(d.recordCount) records\(d.used ? "" : " (not used)")")
+            }
         }
-        for d in try MergeCheck.suggestedDays(m, in: database) {
+    }
+    var t = Date()
+    try database.pool.write { db in try Merger.mergeAll(db) }
+    print("Merged every metric in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+    if args.contains("--summaries") {
+        t = Date()
+        try database.pool.write { db in try Summaries.buildAll(db) }
+        print("Rebuilt every chart summary in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+    }
+    for m in MergedMeasure.allCases {
+        print(m.title)
+        for d in try MergeCheck.suggestedDays(identifier: m.rawValue, in: database) {
             print("  \(d.day): \(String(format: "%.1f", d.value)) from \(d.sources) sources")
         }
+        for c in try MergeCheck.days(m, in: database) {
+            var line = "  check \(c.day): Apple \(c.appleValue), here \(c.appValue.map { String(format: "%.2f", $0) } ?? "-") \(c.isMatch(m) ? "match" : "NO MATCH")"
+            if m.kind == .readings, Merger.readingsRule != .keepAll, let start = Merger.dayStart(key: c.day),
+               let all = try database.pool.read({ try MergeCheck.averageKeepingEveryReading(m, dayStart: start, $0) }) {
+                let alt = CheckDay(day: c.day, appValue: all, appleValue: c.appleValue)
+                line += String(format: "; keeping every reading %.2f %@", all, alt.isMatch(m) ? "match" : "NO MATCH")
+            }
+            print(line)
+        }
+    }
+    exit(0)
+}
+// `seshat-import remerge [--db path]`: the app's background re-merge, metric by metric, timed.
+if input == "remerge" {
+    // `--device <id>`: only the metrics that device records, as the Sources tab does.
+    var only: Set<Int64>?
+    if let i = args.firstIndex(of: "--device"), i + 1 < args.count, let d = Int64(args[i + 1]) {
+        only = try SourceEditing.setUsed(device: d, true, in: database)
+    }
+    let t = Date()
+    var last = Date()
+    var slowest: [(Double, Int64)] = []
+    try Remerger.run(database, only: only, onMerged: { id, p in
+        slowest.append((Date().timeIntervalSince(last), id)); last = Date()
+        if p.done == p.total { print("Re-merged \(p.total) metrics") }
+    })
+    print("Whole re-merge in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+    let names = try database.pool.read { db in
+        Dictionary(uniqueKeysWithValues: try Row.fetchAll(db, sql: "SELECT id, name FROM measures").map { ($0[0] as Int64, $0[1] as String) })
+    }
+    print("Longest single writes:")
+    for (s, id) in slowest.sorted(by: { $0.0 > $1.0 }).prefix(5) { print("  \(names[id] ?? "?"): \(String(format: "%.2f", s)) s") }
+    let first = try database.pool.read { try Remerger.queue($0) }.prefix(8).map { names[$0] ?? "?" }
+    print("First in the queue: \(first.joined(separator: ", "))")
+    exit(0)
+}
+// `seshat-import checks [--db path]`: the checks against Apple Health, as merged now, without merging.
+if input == "checks" {
+    for m in MergedMeasure.allCases {
+        for c in try MergeCheck.days(m, in: database) {
+            print("\(m.title) \(c.day): Apple \(c.appleValue), here \(c.appValue.map { String(format: "%.2f", $0) } ?? "-") \(c.isMatch(m) ? "match" : "NO MATCH")")
+        }
+    }
+    exit(0)
+}
+// `seshat-import devices [--db path]`: every device, its kind and the evidence for it.
+if input == "devices" {
+    let f = DateFormatter()
+    f.dateFormat = "yyyy-MM-dd"
+    for d in try Devices.all(in: database) {
+        print("\(d.id)\t\(d.name.trimmingCharacters(in: .whitespaces))\t\(d.kind.title)\t\(d.recordCount)\t\(d.first.map(f.string) ?? "-")\t\(d.last.map(f.string) ?? "-")\t\(d.reason)")
     }
     exit(0)
 }
@@ -57,6 +122,9 @@ if input == "summarize" {
     exit(0)
 }
 let importer = HealthImporter(database: database)
+// `--background-merge`: as the app does it, the import ends without merging, then `Remerger` runs.
+let backgroundMerge = args.contains("--background-merge")
+importer.mergesAtEnd = !backgroundMerge
 let started = Date()
 
 let ticker = DispatchSource.makeTimerSource(queue: .global())
@@ -91,6 +159,11 @@ do {
       skipped: \(result.skippedItems.map { $0.what + ($0.count.map { " (\($0))" } ?? "") })
       database \(dbURL.path)
     """)
+    if backgroundMerge {
+        let t = Date()
+        try Remerger.run(database)
+        print("Then the background re-merge in \(String(format: "%.1f", Date().timeIntervalSince(t))) s")
+    }
 } catch is CancellationError {
     ticker.cancel()
     print("Cancelled; removed this import in \(String(format: "%.1f", Date().timeIntervalSince(started))) s total")

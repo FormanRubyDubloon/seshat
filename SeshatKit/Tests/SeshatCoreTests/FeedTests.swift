@@ -18,10 +18,10 @@ import Testing
     // The full import: two heart rate readings from the watch.
     try database.pool.write { db in
         try db.execute(sql: "INSERT INTO imports (id, kind, file_path, file_size, export_date, started_at, status) VALUES (1, 'export', '', 0, ?, 0, 'finished')", arguments: [t0])
-        try db.execute(sql: "INSERT INTO sources (id, name) VALUES (1, 'Watch')")
+        try db.execute(sql: "INSERT INTO devices (id, name) VALUES (1, 'Watch')")
         try db.execute(sql: "INSERT INTO measures (id, identifier, name, unit, group_name, kind) VALUES (1, 'HKQuantityTypeIdentifierHeartRate', 'Heart rate', 'count/min', 'Heart', 'reading')")
         for (h, v) in [(1.0, 60.0), (2.0, 62.0)] {
-            try db.execute(sql: "INSERT INTO records (measure_id, source_id, start, end, value, import_id) VALUES (1, 1, ?, ?, ?, 1)",
+            try db.execute(sql: "INSERT INTO records (measure_id, device_id, start, end, value, import_id) VALUES (1, 1, ?, ?, ?, 1)",
                            arguments: [t0 + Int64(h * 3600), t0 + Int64(h * 3600), v])
         }
     }
@@ -71,7 +71,7 @@ import Testing
     // A later full import takes over: its own copy of 3 h wins, and 5 h becomes its record.
     let (left, feedLeft) = try database.pool.write { db in
         try db.execute(sql: "INSERT INTO imports (id, kind, file_path, file_size, export_date, started_at, status) VALUES (9, 'export', '', 0, ?, 0, 'finished')", arguments: [t0 + 10 * 3600])
-        try db.execute(sql: "INSERT INTO records (measure_id, source_id, start, end, value, import_id) VALUES (1, 1, ?, ?, 70, 9)", arguments: [t0 + 3 * 3600, t0 + 3 * 3600 + 1])
+        try db.execute(sql: "INSERT INTO records (measure_id, device_id, start, end, value, import_id) VALUES (1, 1, ?, ?, 70, 9)", arguments: [t0 + 3 * 3600, t0 + 3 * 3600 + 1])
         try FeedImporter.handOver(toExport: 9, db)
         return (try Int.fetchOne(db, sql: "SELECT count(*) FROM records WHERE measure_id = 1")!,
                 try Int.fetchOne(db, sql: "SELECT count(*) FROM records WHERE import_id IN (SELECT id FROM imports WHERE kind = 'feed') AND start < ?", arguments: [t0 + 10 * 3600])!)

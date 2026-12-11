@@ -13,11 +13,11 @@ struct MeasureView: View {
                 MeasureScreen(chart: chart)
             } else {
                 ContentUnavailableView(measure.name, systemImage: "chart.xyaxis.line",
-                                       description: Text("No chart data for this measure yet."))
+                                       description: Text("No chart data for this metric yet."))
             }
         }
         .navigationTitle(measure.name)
-        .task(id: "\(measure.id)-\(model.mergeVersion)") {
+        .task(id: "\(measure.id)-\(model.version(of: measure.id))-\(model.mergeVersion)") {
             guard let db = model.database else { return }
             if let chart, chart.measure.id == measure.id {
                 chart.reloadSources()
@@ -128,7 +128,6 @@ struct MeasureScreen: View {
     }
 
     private func openPriorities() {
-        if let merged = m.merged { model.mergeMeasure = merged }
         model.settingsItem = .priorities
         model.sidebar = .settings
     }
@@ -265,7 +264,7 @@ struct SourcesTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
-                Text("Sources for This Measure").font(Theme.body.weight(.semibold))
+                Text("Sources for This Metric").font(Theme.body.weight(.semibold))
                 Spacer()
                 Button("Device Groups") {}.buttonStyle(.link).disabled(true).help("Device groups come later")
                 Button("Priorities", action: openPriorities).buttonStyle(.link)
@@ -278,13 +277,26 @@ struct SourcesTile: View {
                 Divider().gridCellUnsizedAxes(.horizontal)
                 ForEach(chart.sources) { s in
                     GridRow {
-                        Text(s.name.isEmpty ? "Unnamed source" : s.name).fontWeight(.semibold).lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(s.name.isEmpty ? "Unnamed source" : s.name).fontWeight(.semibold).lineLimit(1)
+                            if let devices = chart.devicesOf[s.sourceID] { CountBadge(text: "\(devices.count) devices") }
+                        }
                         Text(provides(s))
                         Text(Format.years(s.first, s.last, exportDate: nil))
                         Text(s.used ? "\(s.position + 1)" : "–").monospacedDigit()
                         Text(shown(s))
                     }
                     .font(Theme.body)
+                    ForEach(Array((chart.devicesOf[s.sourceID] ?? []).enumerated()), id: \.element.id) { i, d in
+                        GridRow {
+                            Text(d.name).lineLimit(1).padding(.leading, 14).foregroundStyle(Theme.textSecondary)
+                            Text("")
+                            Text("")
+                            Text(s.used ? "\(s.position + 1).\(i + 1)" : "–").monospacedDigit().foregroundStyle(Theme.textSecondary)
+                            Text(chart.chosenSources.map { $0.contains(-d.id) ? "Yes" : "No" } ?? "–").foregroundStyle(Theme.textSecondary)
+                        }
+                        .font(Theme.caption)
+                    }
                 }
             }
             Text(footnote).font(Theme.caption).foregroundStyle(Theme.textSecondary).padding(.top, 2)
@@ -294,7 +306,7 @@ struct SourcesTile: View {
 
     private func provides(_ s: PriorityRow) -> String {
         let m = chart.measure
-        if m.merged == .restingHeartRate { return "One value a day" }
+        if m.mergeKind == .daily { return "One value a day" }
         switch m.kind {
         case .reading: return s.recordCount > 0 && s.first != nil && s.last != nil
             && Double(s.recordCount) < (s.last!.timeIntervalSince(s.first!) / 86400) * 1.5 ? "About one a day" : "Readings"
@@ -310,8 +322,12 @@ struct SourcesTile: View {
     }
 
     private var footnote: String {
-        if chart.measure.merged != nil { return "Where two sources overlap, the higher one in the order is used." }
-        return "Not merged yet: each hour shows the highest source in the order that has data then."
+        switch chart.measure.mergeKind {
+        case .total: return "Each quarter hour is counted once, from the highest source in the order that has data then."
+        case .stretch: return "Each moment belongs to the highest source in the order that covers it."
+        case .daily: return "Each day takes the value from the highest source in the order that has one."
+        case .readings: return "Every reading from every source in use is kept."
+        }
     }
 }
 
@@ -319,6 +335,7 @@ struct SourcesTile: View {
 struct SourcePopover: View {
     @Bindable var chart: ChartModel
     var openPriorities: () -> Void
+    @State private var open: Set<Int64> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -331,20 +348,42 @@ struct SourcePopover: View {
             .pickerStyle(.radioGroup).labelsHidden()
             Divider()
             ForEach(chart.sources) { s in
-                Toggle(s.name.isEmpty ? "Unnamed source" : s.name, isOn: Binding(
-                    get: { chart.chosenSources?.contains(s.sourceID) ?? false },
-                    set: { on in
-                        var set = chart.chosenSources ?? []
-                        if on { set.insert(s.sourceID) } else { set.remove(s.sourceID) }
-                        chart.chosenSources = set
-                    }))
-                .disabled(chart.chosenSources == nil)
+                if let devices = chart.devicesOf[s.sourceID] {
+                    DisclosureGroup(isExpanded: Binding(get: { open.contains(s.sourceID) },
+                                                        set: { if $0 { open.insert(s.sourceID) } else { open.remove(s.sourceID) } })) {
+                        ForEach(devices) { d in
+                            toggle(d.name, id: -d.id)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            toggle(name(s), id: s.sourceID)
+                            CountBadge(text: "\(devices.count) devices")
+                        }
+                    }
+                } else {
+                    toggle(name(s), id: s.sourceID)
+                }
             }
-            Text("Choosing sources draws one line for each.").font(Theme.caption).foregroundStyle(Theme.textSecondary)
-            Button("Change the Priority Order", action: openPriorities).buttonStyle(.link)
+            Text("Choosing sources draws one line for each. Open a combined source to draw one of its devices on its own.")
+                .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Priorities", action: openPriorities).buttonStyle(.link)
         }
         .padding(14)
-        .frame(width: 290)
+        .frame(width: 300)
+    }
+
+    private func name(_ s: PriorityRow) -> String { s.name.isEmpty ? "Unnamed source" : s.name }
+
+    private func toggle(_ title: String, id: Int64) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { chart.chosenSources?.contains(id) ?? false },
+            set: { on in
+                var set = chart.chosenSources ?? []
+                if on { set.insert(id) } else { set.remove(id) }
+                chart.chosenSources = set
+            }))
+        .disabled(chart.chosenSources == nil)
     }
 }
 
@@ -359,11 +398,11 @@ struct OverlayPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Overlay a Measure").font(Theme.body.weight(.semibold))
+                Text("Overlay a Metric").font(Theme.body.weight(.semibold))
                 Spacer()
                 if current != nil { Button("Remove Overlay") { pick(nil) } }
             }
-            TextField("Search measures", text: $search).textFieldStyle(.roundedBorder)
+            TextField("Search metrics", text: $search).textFieldStyle(.roundedBorder)
             List(filtered) { m in
                 Button { pick(m) } label: {
                     HStack {

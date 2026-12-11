@@ -58,19 +58,20 @@ enum ImportPhase: Equatable {
 }
 
 enum SettingsItem: String, Hashable, CaseIterable, Identifiable {
-    case priorities, check, deviceGroups, places, privacy, backup
+    case sources, priorities, workouts, check, places, privacy, backup
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .priorities: "Sources and priorities"
+        case .sources: "Sources"
+        case .priorities: "Priorities"
+        case .workouts: "Workouts"
         case .check: "Check against Apple Health"
-        case .deviceGroups: "Device groups"
         case .places: "Places"
         case .privacy: "Privacy"
         case .backup: "iCloud backup"
         }
     }
-    var isEnabled: Bool { self == .priorities || self == .check }
+    var isEnabled: Bool { [.sources, .priorities, .check].contains(self) }
 }
 
 @MainActor
@@ -78,11 +79,22 @@ enum SettingsItem: String, Hashable, CaseIterable, Identifiable {
 final class AppModel {
     var sidebar: SidebarItem? = .connections
     var connection: ConnectionItem? = .appleHealth
-    var settingsItem: SettingsItem? = .priorities
+    var settingsItem: SettingsItem? = .sources
     /// The measure chosen on both merge screens, so switching between them keeps it.
-    var mergeMeasure: MergedMeasure = .steps
+    /// The metric on the check screen, by identifier.
+    var checkMetric: String = MergedMeasure.steps.rawValue
     /// Bumped whenever a merge finishes, so screens reload.
     var mergeVersion = 0 { didSet { loadMeasures() } }
+    /// Bumped for one metric when the background re-merge has written its new figures, so its
+    /// charts and tiles read them; until then they keep showing the old ones.
+    private(set) var measureVersions: [Int64: Int] = [:]
+    /// How far the background re-merge has got, while one is running.
+    private(set) var remergeProgress: Remerger.Progress?
+    /// Set while a background re-merge is waiting to start or running.
+    private(set) var remerging = false
+    @ObservationIgnored private var remerger: Remerger?
+
+    func version(of measureID: Int64) -> Int { measureVersions[measureID] ?? 0 }
 
     /// Every measure with data, most records first.
     var measures: [MeasureListItem] = []
@@ -116,6 +128,17 @@ final class AppModel {
         do {
             let db = try AppDatabase(url: try AppDatabase.defaultURL())
             database = db
+            let remerger = Remerger(database: db)
+            remerger.onMerged = { [weak self] id, progress in
+                DispatchQueue.main.async { MainActor.assumeIsolated {
+                    self?.measureVersions[id, default: 0] += 1
+                    self?.remergeProgress = progress
+                } }
+            }
+            remerger.onFinished = { [weak self] seconds, error in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.remergeFinished(seconds: seconds, error: error) } }
+            }
+            self.remerger = remerger
             interrupted = try HealthImporter.interruptedImport(in: db)
             summary = try ImportSummary.load(db)
             measures = (try? MeasureListItem.all(in: db)) ?? []
@@ -131,7 +154,7 @@ final class AppModel {
         } catch {
             startupError = error.localizedDescription
         }
-        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self); FormShots.startIfAsked(self) }
+        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self); FormShots.startIfAsked(self); RemergeBench.startIfAsked(self); SourcesShots.startIfAsked(self); StepSixShots.startIfAsked(self) }
         // For testing: `Seshat --import <path>` starts an import straight away.
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--import"), i + 1 < args.count, interrupted == nil {
@@ -150,6 +173,29 @@ final class AppModel {
     }
 
     var hasData: Bool { summary != nil && phase != .running }
+
+    // MARK: Re-merging
+
+    /// Re-merges every metric in the background, dashboard metrics first. Called after a change
+    /// to the sources' order and after an import. A run already going starts again.
+    /// With `measures`, only those metrics: the ones a change on the Sources tab touched.
+    func remerge(measures: Set<Int64>? = nil) {
+        guard let remerger else { return }
+        if let measures, measures.isEmpty { return }
+        remerging = true
+        if !remerger.isRunning { remergeProgress = Remerger.Progress(done: 0, total: 0) }
+        remerger.request(measures: measures)
+    }
+
+    private func remergeFinished(seconds: Double, error: Error?) {
+        let remergeTotal = remergeProgress?.total ?? 0
+        remerging = false
+        remergeProgress = nil
+        if let error { NSLog("Seshat re-merge: \(error)") }
+        NSLog("Seshat re-merge: \(remergeTotal) metrics in \(String(format: "%.1f", seconds)) s")
+        RemergeBench.finished(seconds: seconds)
+        mergeVersion += 1
+    }
 
     func loadMeasures() {
         measures = database.flatMap { try? MeasureListItem.all(in: $0) } ?? []
@@ -200,6 +246,7 @@ final class AppModel {
     private func start(url: URL, resuming: Int64?) {
         guard let database else { return }
         let importer = HealthImporter(database: database)
+        importer.mergesAtEnd = false   // merged in the background once the import is done
         self.importer = importer
         snapshot = importer.progress.snapshot
         phase = .running
@@ -239,6 +286,7 @@ final class AppModel {
         timer = nil
         if let importer { snapshot = importer.progress.snapshot }
         importer = nil
+        if failure == nil && !cancelled { remerge() }
         mergeVersion += 1
         summary = database.flatMap { try? ImportSummary.load($0) }
         if summary != nil, let database {

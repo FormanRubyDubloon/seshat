@@ -68,9 +68,9 @@ import Testing
     let day = Merger.dayStart(key: "2026-12-07")!
     try database.pool.write { db in
         try db.execute(sql: "INSERT INTO imports (id, kind, file_path, file_size, started_at, status) VALUES (1, 'export', '', 0, 0, 'finished')")
-        try db.execute(sql: "INSERT INTO sources (id, name, kind) VALUES (1, 'Watch', 'watch'), (2, 'Band', 'app')")
+        try db.execute(sql: "INSERT INTO devices (id, name, kind) VALUES (1, 'Watch', 'watch'), (2, 'Band', 'app')")
         for (src, s, e) in [(1, 3600, 7200), (2, 3700, 7000), (1, 36000, 39600)] as [(Int, Int64, Int64)] {
-            try db.execute(sql: "INSERT INTO workouts (activity_type, source_id, start, end, detail, import_id) VALUES ('run', ?, ?, ?, '{}', 1)",
+            try db.execute(sql: "INSERT INTO workouts (activity_type, device_id, start, end, detail, import_id) VALUES ('run', ?, ?, ?, '{}', 1)",
                            arguments: [src, day + s, day + e])
         }
         let f = try TileFigures.workouts(from: Date(timeIntervalSince1970: TimeInterval(day)),
