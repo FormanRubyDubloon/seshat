@@ -45,8 +45,6 @@ final class ChartModel {
     private(set) var extent: ClosedRange<Date>
     private(set) var domain: ClosedRange<Date>
     var grouping: SummarySize = .week { didSet { refresh(force: true) } }
-    /// The range button last pressed; cleared once the user zooms by hand.
-    var range: ChartRange? = .quarter
 
     private(set) var resolution: ChartResolution = .summary(.week)
     private(set) var main: [ChartPoint] = []
@@ -130,7 +128,6 @@ final class ChartModel {
 
     /// Zooms by `factor` (above 1 zooms in) keeping `anchor` (0 to 1 across the plot) still.
     func zoom(by factor: Double, anchor: Double) {
-        range = nil
         let newSpan = span / factor
         let pivot = domain.lowerBound.addingTimeInterval(span * anchor)
         setDomain(pivot.addingTimeInterval(-newSpan * anchor), pivot.addingTimeInterval(newSpan * (1 - anchor)))
@@ -138,30 +135,71 @@ final class ChartModel {
 
     /// Moves the view by a fraction of its width.
     func pan(by fraction: Double) {
-        range = nil
         let shift = span * fraction
         setDomain(domain.lowerBound.addingTimeInterval(shift), domain.upperBound.addingTimeInterval(shift))
     }
 
+    // MARK: Zoom level
+
+    /// The narrowest view the zoom slider reaches.
+    static let minZoomSpan: TimeInterval = 6 * 3600
+    /// The widest: all of the history, with the small margin either side.
+    var maxZoomSpan: TimeInterval { max(fullSpan * 1.04, Self.minZoomSpan * 2) }
+    /// Whether all of the history is in view.
+    var showsAll: Bool { span >= fullSpan * 0.99 }
+
+    /// The zoom level, 0 (closest) to 1 (all history), on a log scale so each step feels the same.
+    var zoomLevel: Double {
+        get {
+            let lo = log(Self.minZoomSpan), hi = log(maxZoomSpan)
+            return min(max((log(span) - lo) / (hi - lo), 0), 1)
+        }
+        set { setSpan(exp(log(Self.minZoomSpan) + (log(maxZoomSpan) - log(Self.minZoomSpan)) * newValue)) }
+    }
+
+    /// Changes how much is in view. Stays pinned to the latest reading when that is in view,
+    /// otherwise keeps the middle still.
+    func setSpan(_ s: TimeInterval) {
+        let atEnd = domain.upperBound >= extent.upperBound.addingTimeInterval(-span * 0.01)
+        let anchor = atEnd ? 1.0 : 0.5
+        let pivot = domain.lowerBound.addingTimeInterval(span * anchor)
+        stepGroupingDown(for: s)
+        setDomain(pivot.addingTimeInterval(-s * anchor), pivot.addingTimeInterval(s * (1 - anchor)))
+    }
+
+    /// Shows all of the history.
+    func showAll() { show(.all) }
+
+    /// "the previous 90 days" and the like, for the stretch just before what's in view.
+    var previousLabel: String {
+        let days = span / 86400
+        if days < 1.5 { return "the previous \(max(Int((span / 3600).rounded()), 1)) hours" }
+        if days < 60 { return "the previous \(Int(days.rounded())) days" }
+        if days < 330 { return "the previous \(Int((days / 30.44).rounded())) months" }
+        let years = days / 365.25
+        return years < 1.5 ? "the previous year" : "the previous \(Int(years.rounded())) years"
+    }
+
+    /// A grouping too long for a view `s` wide steps down to the longest that fits.
+    private func stepGroupingDown(for s: TimeInterval) {
+        if !ChartData.fits(grouping, span: s) {
+            grouping = [SummarySize.month, .week, .day, .hour].first { ChartData.fits($0, span: s) } ?? .hour
+        }
+    }
+
     func show(_ r: ChartRange) {
-        range = r
         let target: ClosedRange<Date>
         if let s = r.seconds {
             target = max(extent.lowerBound, extent.upperBound.addingTimeInterval(-s))...extent.upperBound
         } else {
             target = extent
         }
-        // A grouping too long for the new range steps down to the longest that fits.
-        let span = target.upperBound.timeIntervalSince(target.lowerBound)
-        if !ChartData.fits(grouping, span: span) {
-            grouping = [SummarySize.month, .week, .day].first { ChartData.fits($0, span: span) } ?? .day
-        }
+        stepGroupingDown(for: target.upperBound.timeIntervalSince(target.lowerBound))
         animate(to: target)
     }
 
     /// Centres the view on a moment, keeping its width.
     func centre(on date: Date) {
-        range = nil
         setDomain(date.addingTimeInterval(-span / 2), date.addingTimeInterval(span / 2))
     }
 
@@ -171,12 +209,10 @@ final class ChartModel {
         guard !reduceMotion else { setDomain(target.lowerBound, target.upperBound); return }
         let s0 = log(from.upperBound.timeIntervalSince(from.lowerBound)), s1 = log(target.upperBound.timeIntervalSince(target.lowerBound))
         let c0 = from.lowerBound.timeIntervalSince1970 + exp(s0) / 2, c1 = target.lowerBound.timeIntervalSince1970 + exp(s1) / 2
-        let keep = range
         animation.run(duration: 0.45) { [weak self] f in
             guard let self else { return }
             let s = exp(s0 + (s1 - s0) * f), c = c0 + (c1 - c0) * f
             self.setDomain(Date(timeIntervalSince1970: c - s / 2), Date(timeIntervalSince1970: c + s / 2))
-            self.range = keep
         }
     }
 

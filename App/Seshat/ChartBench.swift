@@ -287,6 +287,9 @@ enum DashboardShots {
                 model.currentChart?.show(.quarter)
                 await shot("measure-\(id)")
                 if id == "HeartRate", let c = model.currentChart {
+                    c.zoomLevel = 0.45
+                    c.pan(by: -0.6)
+                    await shot("hr-zoom")
                     c.show(.week)
                     c.grouping = .hour
                     await shot("hr-7d")

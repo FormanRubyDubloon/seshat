@@ -262,18 +262,15 @@ struct MeasureChartView: View {
             .onEnded { _ in pinchLast = nil }
     }
 
-    /// Scrolling over the chart zooms (up and down) and pans (left and right), instead of scrolling the page.
+    /// Scrolling sideways over the chart moves through time at the same zoom. Scrolling up and down
+    /// scrolls the page as usual; the zoom slider and pinching change the zoom.
     private func handleScroll(_ e: NSEvent) -> Bool {
-        guard let h = hovering, plotRect.width > 0 else { return false }
+        guard hovering != nil, plotRect.width > 0 else { return false }
         let precise = e.hasPreciseScrollingDeltas
         let dy = Double(e.scrollingDeltaY) * (precise ? 1 : 10)
         let dx = Double(e.scrollingDeltaX) * (precise ? 1 : 10)
-        let anchor = min(max(Double((h.x - plotRect.minX) / plotRect.width), 0), 1)
-        if abs(dy) > abs(dx) {
-            chart.zoom(by: exp(dy * 0.006), anchor: anchor)
-        } else if dx != 0 {
-            chart.pan(by: -dx / Double(plotRect.width))
-        }
+        guard dx != 0, abs(dx) >= abs(dy) else { return false }
+        chart.pan(by: -dx / Double(plotRect.width))
         return true
     }
 

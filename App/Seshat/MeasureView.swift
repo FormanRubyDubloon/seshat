@@ -112,10 +112,7 @@ struct MeasureScreen: View {
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             .help("How much time each column or point covers. A grouping needs room for at least two in view. Zooming in further shows hours, then single records.")
-            Picker("Range", selection: Binding(get: { chart.range }, set: { if let r = $0 { chart.show(r) } })) {
-                ForEach(ChartRange.allCases) { Text($0.rawValue).tag(ChartRange?.some($0)) }
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            ZoomControl(chart: chart)
             Button { showSources.toggle() } label: {
                 Label(chart.chosenSources == nil ? "Sources: Merged" : "Sources: \(chart.chosenSources!.count) Chosen",
                       systemImage: "chevron.up.chevron.down")
@@ -174,12 +171,12 @@ struct MeasureScreen: View {
     }
 
     private var periodLabel: String {
-        chart.range.map { $0.previousLabel } ?? "the stretch before"
+        chart.previousLabel
     }
 
     private func averageNote(_ s: MeasureStats?) -> String {
         guard let s, let a = s.average else { return " " }
-        guard chart.range != .all, let p = s.previousAverage else { return chart.range == .all ? "Across all history" : "Nothing before this to compare" }
+        guard !chart.showsAll, let p = s.previousAverage else { return chart.showsAll ? "Across all history" : "Nothing before this to compare" }
         let d = a - p
         let unit = m.displayUnit
         if abs(d) < max(abs(p) * 0.005, 0.05) { return "Same as \(periodLabel)" }
@@ -395,5 +392,39 @@ struct OverlayPicker: View {
 struct TrailingIconLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 5) { configuration.title; configuration.icon.imageScale(.small) }
+    }
+}
+
+
+/// How much of the history is in view: a zoom slider, with All as its own button.
+struct ZoomControl: View {
+    let chart: ChartModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "plus.magnifyingglass").foregroundStyle(Theme.textSecondary)
+                .help("Closer")
+            Slider(value: Binding(get: { chart.zoomLevel }, set: { chart.zoomLevel = $0 }), in: 0...1)
+                .controlSize(.small)
+                .frame(width: 140)
+                .help("How much time is in view. Scrolling sideways over the chart moves through time at this zoom.")
+            Image(systemName: "minus.magnifyingglass").foregroundStyle(Theme.textSecondary)
+                .help("Further out")
+            Text(spanText).font(Theme.body.monospacedDigit()).foregroundStyle(Theme.textSecondary)
+                .frame(width: 64, alignment: .leading)
+            Toggle("All", isOn: Binding(get: { chart.showsAll }, set: { if $0 { chart.showAll() } else { chart.show(.year) } }))
+                .toggleStyle(.button)
+                .help("Show all of the history")
+        }
+        .fixedSize()
+    }
+
+    private var spanText: String {
+        let days = chart.span / 86400
+        if days < 1.5 { return "\(max(Int((chart.span / 3600).rounded()), 1)) hours" }
+        if days < 60 { return "\(Int(days.rounded())) days" }
+        if days < 330 { return "\(Int((days / 30.44).rounded())) months" }
+        let years = days / 365.25
+        return years < 1.5 ? "1 year" : String(format: years < 10 ? "%.1f years" : "%.0f years", years)
     }
 }
