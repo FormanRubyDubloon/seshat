@@ -100,3 +100,13 @@ Chart benchmark: `App/build/Build/Products/Release/Seshat.app/Contents/MacOS/Ses
 - **Merging takes a flat list of devices** (`SourceOrder.flatOrder`: each used source in order, its used devices in their inner order), so a later step can pass a different list. Steps and resting heart rate merge as before, a device at a time; `merged` keeps both the source and the device.
 - **Changing the order** (`SourceOrder.setOrder`) re-merges both merged metrics (0.7 s) and rebuilds every chart summary (3.8 s).
 - `seshat-import merge [--summaries]` prints the order with each combined source's devices, re-merges, and prints the checks.
+
+## Second brief, step 3: a merge for every kind of metric
+
+- **Kinds** (`SeshatCore/Merge/MergeKind.swift`, kept in `measures.merge_kind`). Running totals: everything the catalog adds up (steps, energy, distance, flights, exercise and stand time, time in daylight, nutrition). Stretches of time: sleep and mindful sessions. Single daily values: resting and walking heart rate. Everything else, listed or not, is readings.
+- **Running totals** merge as steps did, in quarter hours. **Daily values** as resting heart rate did.
+- **Stretches** merge in exact time: each moment belongs to the highest device that covers it, and the stage (or awake) comes from that device. Sleep's time in bed is merged apart from asleep and awake, so a phone's time in bed never hides a watch's sleep. A night counts for the morning it ends: sleep ending from 18:00 belongs to the next day.
+- **Readings**: every reading is kept, except that in a minute where two devices both have readings only the higher one's are kept (`ReadingsRule.higherSourcePerMinute`). `.keepAll` is the alternative; `seshat-import merge` prints the day's average both ways beside each checked heart rate day.
+- **Every chart's main line now comes from the merge**; nothing is "highest source each hour" any more.
+- **Check against Apple Health** also offers active energy (kcal), sleep (minutes asleep) and heart rate (the day's average). Differences are worked out from the rounded figures, so none reads "+0".
+- **Timings** on the full database: merging every metric 15 s, then every chart summary 5 s. A full import now takes about 44 s, as it ends by merging every metric. Migration `v8-merge-kinds` re-merges once, about 22 s. The database grows by about 270 MB.

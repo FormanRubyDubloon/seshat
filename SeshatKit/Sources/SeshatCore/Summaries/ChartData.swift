@@ -17,13 +17,15 @@ public struct MeasureListItem: Sendable, Identifiable, Hashable {
     public var recordCount: Int
     public var sourceCount: Int
 
+    /// The metric, when it can be checked against Apple Health.
     public var merged: MergedMeasure? { MergedMeasure(rawValue: identifier) }
+    /// How its sources are merged.
+    public var mergeKind: MergeKind { MergeKind.of(identifier) }
     public var isSleep: Bool { identifier == Summaries.sleepIdentifier }
 
     /// "merged", "first source only", or nothing when there's only one source.
     public var mergeStatus: String? {
-        if merged != nil { return "merged" }
-        return sourceCount > 1 ? "highest source each hour" : nil
+        sourceCount > 1 ? "merged" : nil
     }
 
     /// The unit as people say it.
@@ -180,26 +182,17 @@ public enum ChartData {
             let t = Date(timeIntervalSince1970: TimeInterval(start + (end - start) / 2))
             return ChartPoint(date: t, value: v, low: v, high: v, source: s)
         }
-        if sourceID == 0, m.merged != nil {
+        if m.kind == .category || m.kind == .correlation { return [] }
+        if sourceID == 0 {
             return try Row.fetchAll(db, sql: """
                 SELECT start, end, value, source_id FROM merged WHERE measure_id = ? AND start >= ? AND start < ? ORDER BY start
                 """, arguments: [m.id, a - 86400, b]).map { point($0[0], $0[1], $0[2], $0[3]) }
         }
-        if m.kind == .category { return [] }
-        let rows = try Row.fetchAll(db, sql: """
+        return try Row.fetchAll(db, sql: """
             SELECT r.start, r.end, r.value, d.source_id FROM records r JOIN devices d ON d.id = r.device_id
-            WHERE r.measure_id = ? AND r.start >= ? AND r.start < ? AND typeof(r.value) IN ('real', 'integer') \(sourceID == 0 ? "" : "AND d.source_id = \(sourceID)")
+            WHERE r.measure_id = ? AND r.start >= ? AND r.start < ? AND typeof(r.value) IN ('real', 'integer') AND d.source_id = ?
             ORDER BY r.start
-            """, arguments: [m.id, a - 3600, b + 3600])
-        if sourceID != 0 { return rows.map { point($0[0], $0[1], $0[2], $0[3]) } }
-        // Main line: within each hour, only the source the hour's summary used.
-        let tops = Dictionary(try Row.fetchAll(db, sql: """
-            SELECT bucket, top_source FROM summaries WHERE measure_id = ? AND source_id = 0 AND size = 'hour' AND bucket >= ? AND bucket < ?
-            """, arguments: [m.id, a - 7200, b + 7200]).map { ($0[0] as Int64, $0[1] as Int64) }, uniquingKeysWith: { a, _ in a })
-        return rows.compactMap { r in
-            let start: Int64 = r[0], s: Int64 = r[3]
-            return tops[Summaries.hour(start)] == s ? point(start, r[1], r[2], s) : nil
-        }
+            """, arguments: [m.id, a - 3600, b + 3600, sourceID]).map { point($0[0], $0[1], $0[2], $0[3]) }
     }
 }
 
@@ -256,7 +249,7 @@ public struct MeasureStats: Sendable {
                 """, arguments: [m.id]) {
                 s.latest = (r["sum"], Date(timeIntervalSince1970: TimeInterval(r["bucket"] as Int64)), r["top_source"])
             }
-        } else if m.merged != nil {
+        } else if m.kind != .category {
             if let r = try Row.fetchOne(db, sql: "SELECT start, value, source_id FROM merged WHERE measure_id = ? ORDER BY start DESC LIMIT 1", arguments: [m.id]) {
                 s.latest = (r["value"], Date(timeIntervalSince1970: TimeInterval(r["start"] as Int64)), r["source_id"])
             }

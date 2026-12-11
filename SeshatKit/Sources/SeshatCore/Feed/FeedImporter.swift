@@ -317,8 +317,7 @@ public enum FeedImporter {
         // Device counts and dates, and a kind and source for any device first seen in this file.
         if !measures.isEmpty { try Devices.refreshAfterFeed(db) }
         for id in measures {
-            let identifier = try String.fetchOne(db, sql: "SELECT identifier FROM measures WHERE id = ?", arguments: [id])
-            if let merged = identifier.flatMap(MergedMeasure.init(rawValue:)) { try Merger.merge(merged, db) }
+            try Merger.merge(measureID: id, db)
             try Summaries.build(measureID: id, db)
         }
     }

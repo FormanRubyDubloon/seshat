@@ -337,7 +337,7 @@ struct DashboardTile: View {
         }
         if dash.sourceID != nil { return names[0] }
         if isWorkouts { return list(names) + (names.count > 1 ? ", matched" : "") }
-        if measure?.merged != nil { return names.count > 1 ? list(names) + ", merged" : names[0] }
+        if measure != nil { return names.count > 1 ? list(names) + ", merged" : names[0] }
         return names[0]
     }
 

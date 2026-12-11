@@ -32,7 +32,7 @@ if input == "merge" {
     }
     var t = Date()
     try database.pool.write { db in try Merger.mergeAll(db) }
-    print("Merged steps and resting heart rate in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+    print("Merged every metric in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
     if args.contains("--summaries") {
         t = Date()
         try database.pool.write { db in try Summaries.buildAll(db) }
@@ -44,7 +44,13 @@ if input == "merge" {
             print("  \(d.day): \(String(format: "%.1f", d.value)) from \(d.sources) sources")
         }
         for c in try MergeCheck.days(m, in: database) {
-            print("  check \(c.day): Apple \(c.appleValue), here \(c.appValue.map { String(format: "%.2f", $0) } ?? "-") \(c.isMatch(m) ? "match" : "NO MATCH")")
+            var line = "  check \(c.day): Apple \(c.appleValue), here \(c.appValue.map { String(format: "%.2f", $0) } ?? "-") \(c.isMatch(m) ? "match" : "NO MATCH")"
+            if m.kind == .readings, let start = Merger.dayStart(key: c.day),
+               let all = try database.pool.read({ try MergeCheck.averageKeepingEveryReading(m, dayStart: start, $0) }) {
+                let alt = CheckDay(day: c.day, appValue: all, appleValue: c.appleValue)
+                line += String(format: "; keeping every reading %.2f %@", all, alt.isMatch(m) ? "match" : "NO MATCH")
+            }
+            print(line)
         }
     }
     exit(0)

@@ -316,7 +316,15 @@ public final class AppDatabase: Sendable {
                 """)
             try SourceOrder.moveFromPrototype(db)
             try db.execute(sql: "DROP TABLE priorities")
-            // Everything keyed by source (merges, per-source chart lines) is rebuilt for the combined sources.
+            // Everything keyed by source (merges, per-source chart lines) is rebuilt for the combined
+            // sources by v8, which follows.
+        }
+        m.registerMigration("v8-merge-kinds") { db in
+            // Second brief, step 3. Every metric gets a kind and is merged by it.
+            try db.execute(sql: """
+                ALTER TABLE measures ADD COLUMN merge_kind TEXT;        -- total, stretch, daily, readings
+                ALTER TABLE merged ADD COLUMN category TEXT;            -- a sleep stage or other text value, from the device that owns it
+                """)
             if try Int.fetchOne(db, sql: "SELECT count(*) FROM measure_devices") ?? 0 > 0 {
                 try Merger.mergeAll(db)
                 try Summaries.buildAll(db)

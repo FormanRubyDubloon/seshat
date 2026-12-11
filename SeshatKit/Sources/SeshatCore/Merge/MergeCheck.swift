@@ -8,16 +8,21 @@ public struct CheckDay: Sendable, Identifiable, Hashable {
     public var appValue: Double?        // this app's merged figure
     public var appleValue: Double       // what the Health app shows
 
+    public init(day: String, appValue: Double?, appleValue: Double) {
+        self.day = day; self.appValue = appValue; self.appleValue = appleValue
+    }
+
     public var difference: Double? { appValue.map { $0 - appleValue } }
     /// Off by this fraction of Apple Health's figure.
     public var relativeDifference: Double? {
         guard let d = difference else { return nil }
         return appleValue == 0 ? (d == 0 ? 0 : 1) : abs(d) / appleValue
     }
-    /// Within 1%. Resting heart rate is shown to the whole beat, so a rounding gap of under one beat also counts.
+    /// Within 1% (running totals, stretches of time, the day's average reading), or within one unit
+    /// (a single daily value, which the Health app shows to the whole unit).
     public func isMatch(_ measure: MergedMeasure) -> Bool {
         guard let rel = relativeDifference, let d = difference else { return false }
-        if measure == .restingHeartRate && abs(d) < 1 { return true }
+        if measure.kind == .daily { return abs(d) <= 1 }
         return rel <= 0.01
     }
 }
@@ -37,14 +42,28 @@ public struct DayRecord: Sendable, Identifiable, Hashable {
 
 /// The merged figure for a day, plus the days entered for checking.
 public enum MergeCheck {
-    /// The merged figure for one local day: the day's total for steps, the day's reading for resting heart rate.
+    /// The merged figure for one local day, by the metric's kind: the day's total, the day's value,
+    /// the day's average reading, or minutes asleep for the night ending that morning.
     public static func value(_ measure: MergedMeasure, dayStart: Int64, _ db: Database) throws -> Double? {
         let dayEnd = Merger.dayEnd(dayStart)
         guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return nil }
-        switch measure {
-        case .restingHeartRate:
+        switch measure.kind {
+        case .daily:
             return try Double.fetchOne(db, sql: "SELECT value FROM merged WHERE measure_id = ? AND start = ?", arguments: [measureID, dayStart])
-        case .steps:
+        case .readings:
+            return try Double.fetchOne(db, sql: """
+                SELECT avg(value) FROM merged WHERE measure_id = ? AND start >= ? AND start < ? AND category IS NULL
+                """, arguments: [measureID, dayStart, dayEnd])
+        case .stretch:
+            // Minutes asleep in the night ending that morning: pieces ending from 18:00 the day
+            // before until 18:00 on the day, as the charts count them.
+            let stages = Summaries.asleep.map { "'\($0)'" }.joined(separator: ",")
+            let from = Merger.dayStart(dayStart - 1) + Summaries.sleepDayStartsAt
+            let to = dayStart + Summaries.sleepDayStartsAt
+            return try Double.fetchOne(db, sql: """
+                SELECT sum(value) FROM merged WHERE measure_id = ? AND end > ? AND end <= ? AND category IN (\(stages))
+                """, arguments: [measureID, from, to])
+        case .total:
             // Pieces that cross midnight count in proportion to the part inside the day.
             let rows = try Row.fetchAll(db, sql: """
                 SELECT start, end, value FROM merged
@@ -63,6 +82,18 @@ public enum MergeCheck {
             }
             return any ? total : nil
         }
+    }
+
+    /// For readings, the day's average with every reading from every used device kept: the
+    /// alternative to the proposed rule, for comparing against Apple Health.
+    public static func averageKeepingEveryReading(_ measure: MergedMeasure, dayStart: Int64, _ db: Database) throws -> Double? {
+        guard measure.kind == .readings,
+              let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return nil }
+        let used = try SourceOrder.flatOrder(db).map(String.init).joined(separator: ",")
+        return try Double.fetchOne(db, sql: """
+            SELECT avg(value) FROM records WHERE measure_id = ? AND start >= ? AND start < ? AND device_id IN (\(used))
+              AND typeof(value) IN ('real', 'integer')
+            """, arguments: [measureID, dayStart, Merger.dayEnd(dayStart)])
     }
 
     public static func days(_ measure: MergedMeasure, in database: AppDatabase) throws -> [CheckDay] {
@@ -102,6 +133,7 @@ public enum MergeCheck {
             let rows = try Row.fetchAll(db, sql: """
                 SELECT r.id, s.name, d.name AS device, s.position AS position, d.position AS inner, r.start, r.end, r.value,
                        (SELECT sum(m.value) FROM merged m WHERE m.record_id = r.id) AS counted,
+                       (SELECT count(*) FROM merged m WHERE m.record_id = r.id) AS kept,
                        (SELECT count(*) FROM merged m WHERE m.measure_id = r.measure_id AND m.start = ? AND m.device_id = r.device_id) AS daily_used
                 FROM records r
                 JOIN devices d ON d.id = r.device_id
@@ -110,10 +142,15 @@ public enum MergeCheck {
                 ORDER BY position, inner, r.start
                 """, arguments: [dayStart, measureID, dayEnd, dayStart, dayStart])
             return rows.map { row in
-                let value: Double = row["value"]
-                let counted: Double = measure == .restingHeartRate
-                    ? ((row["daily_used"] as Int) > 0 ? value : 0)
-                    : (row["counted"] ?? 0)
+                let start: Int64 = row["start"], end: Int64 = row["end"]
+                // A stretch's value is its length in minutes; a text reading counts as 1.
+                let value: Double = measure.kind == .stretch ? Double(end - start) / 60 : (Double.fromDatabaseValue(row["value"]) ?? 1)
+                let counted: Double
+                switch measure.kind {
+                case .daily: counted = (row["daily_used"] as Int) > 0 ? value : 0
+                case .readings: counted = (row["kept"] as Int) > 0 ? value : 0
+                case .total, .stretch: counted = row["counted"] ?? 0
+                }
                 return DayRecord(id: row["id"], source: (row["name"] as String).trimmingCharacters(in: .whitespaces),
                                  device: (row["device"] as String).trimmingCharacters(in: .whitespaces),
                                  position: row["position"],

@@ -38,6 +38,7 @@ private let day = Merger.dayStart(key: "2026-12-05")!
                 """, arguments: [t, t, v])
         }
         try Devices.refresh(db)
+        try Merger.mergeAll(db)
         try Summaries.buildAll(db)
     }
     let row = try database.pool.read { db in

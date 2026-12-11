@@ -180,3 +180,78 @@ private let day = Merger.dayStart(key: "2026-12-05")!
     let board = try database.pool.read { try Int64.fetchOne($0, sql: "SELECT source_id FROM boards WHERE id = 1") }
     #expect(board == order[1].sourceID)
 }
+
+/// Records with any value (text for categories), for metrics other than steps.
+private func seedValues(_ database: AppDatabase, _ measure: MergedMeasure, kind: String,
+                        _ rows: [(source: String, kind: String, start: Int64, end: Int64, value: DatabaseValueConvertible)]) throws {
+    try database.pool.write { db in
+        try db.execute(sql: "INSERT OR IGNORE INTO measures (identifier, name, group_name, kind) VALUES (?, 'x', 'x', ?)", arguments: [measure.rawValue, kind])
+        try db.execute(sql: "INSERT OR IGNORE INTO imports (id, kind, file_path, file_size, started_at, status) VALUES (1, 'export', '', 0, 0, 'finished')")
+        for r in rows {
+            try db.execute(sql: "INSERT OR IGNORE INTO devices (name, kind) VALUES (?, ?)", arguments: [r.source, r.kind])
+            try db.execute(sql: """
+                INSERT INTO records (measure_id, device_id, start, end, value, import_id)
+                VALUES ((SELECT id FROM measures WHERE identifier = ?), (SELECT id FROM devices WHERE name = ?), ?, ?, ?, 1)
+                """, arguments: [measure.rawValue, r.source, r.start, r.end, r.value])
+        }
+        try Devices.refresh(db)
+        for r in rows { try db.execute(sql: "UPDATE devices SET kind = ? WHERE name = ?", arguments: [r.kind, r.source]) }
+        try SourceOrder.build(db)
+        try Merger.mergeAll(db)
+    }
+}
+
+@Test func everyMetricHasAKind() {
+    #expect(MergeKind.of("HKQuantityTypeIdentifierStepCount") == .total)
+    #expect(MergeKind.of("HKQuantityTypeIdentifierActiveEnergyBurned") == .total)
+    #expect(MergeKind.of("HKQuantityTypeIdentifierTimeInDaylight") == .total)
+    #expect(MergeKind.of("HKCategoryTypeIdentifierSleepAnalysis") == .stretch)
+    #expect(MergeKind.of("HKCategoryTypeIdentifierMindfulSession") == .stretch)
+    #expect(MergeKind.of("HKQuantityTypeIdentifierRestingHeartRate") == .daily)
+    #expect(MergeKind.of("HKQuantityTypeIdentifierHeartRate") == .readings)
+    #expect(MergeKind.of("HKQuantityTypeIdentifierSomethingNew") == .readings)
+}
+
+@Test func readingsInTheSameMinuteKeepTheHigherSource() throws {
+    let database = try db()
+    try seedValues(database, .heartRate, kind: "reading", [
+        ("Watch", "watch", day + 3600, day + 3600, 60),
+        ("Band", "app", day + 3630, day + 3630, 90),      // same minute as the watch: left out
+        ("Band", "app", day + 7200, day + 7200, 80),      // the band alone: kept
+    ])
+    #expect(try database.pool.read { try MergeCheck.value(.heartRate, dayStart: day, $0) } == 70)
+    #expect(try database.pool.read { try MergeCheck.averageKeepingEveryReading(.heartRate, dayStart: day, $0) } == 230.0 / 3)
+}
+
+@Test func sleepTimeGoesToTheHighestSourceWithItsStages() throws {
+    let database = try db()
+    let night = day - 2 * 3600   // 22:00 the evening before
+    try seedValues(database, .sleep, kind: "category", [
+        // The watch: 23:00-03:00, deep then core, with an awake stretch it owns.
+        ("Watch", "watch", night + 3600, night + 3 * 3600, "HKCategoryValueSleepAnalysisAsleepDeep"),
+        ("Watch", "watch", night + 3 * 3600, night + 4 * 3600, "HKCategoryValueSleepAnalysisAwake"),
+        ("Watch", "watch", night + 4 * 3600, night + 5 * 3600, "HKCategoryValueSleepAnalysisAsleepCore"),
+        // The band says asleep 22:00-06:00, no stages: it fills only what the watch leaves.
+        ("Band", "app", night, night + 8 * 3600, "HKCategoryValueSleepAnalysisAsleepUnspecified"),
+        // In bed is merged apart, so the phone's time in bed takes nothing from either.
+        ("Phone", "phone", night, night + 9 * 3600, "HKCategoryValueSleepAnalysisInBed"),
+    ])
+    // Asleep: watch 2 h deep + 1 h core, band 1 h before and 3 h after: 7 h. The watch's awake hour is not sleep.
+    #expect(try database.pool.read { try MergeCheck.value(.sleep, dayStart: day, $0) } == 7 * 60)
+    let stages = try database.pool.read { db in
+        try Row.fetchAll(db, sql: "SELECT category, sum(value) FROM merged GROUP BY category").reduce(into: [String: Double]()) { $0[$1[0]] = $1[1] }
+    }
+    #expect(stages["HKCategoryValueSleepAnalysisAsleepDeep"] == 120)
+    #expect(stages["HKCategoryValueSleepAnalysisAwake"] == 60)
+    #expect(stages["HKCategoryValueSleepAnalysisAsleepUnspecified"] == 240)
+    #expect(stages["HKCategoryValueSleepAnalysisInBed"] == 540)
+}
+
+@Test func stretchesSubtractAndJoin() {
+    #expect(Merger.subtract((0, 100), []).map { [$0.0, $0.1] } == [[0, 100]])
+    #expect(Merger.subtract((0, 100), [(10, 20), (50, 60)]).map { [$0.0, $0.1] } == [[0, 10], [20, 50], [60, 100]])
+    #expect(Merger.subtract((15, 55), [(10, 20), (50, 60)]).map { [$0.0, $0.1] } == [[20, 50]])
+    var list: [(Int64, Int64)] = [(0, 10), (20, 30)]
+    Merger.add((5, 25), to: &list)
+    #expect(list.map { [$0.0, $0.1] } == [[0, 30]])
+}

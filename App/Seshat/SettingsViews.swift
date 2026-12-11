@@ -117,6 +117,12 @@ struct PrioritiesView: View {
             "Several sources record steps. As in the Health app, each quarter hour takes its steps from the highest source in this list that recorded any then, and the others are left out, so nothing is counted twice."
         case .restingHeartRate:
             "Resting heart rate is one reading a day. Each day takes the reading from the highest source in this list that has one."
+        case .activeEnergy:
+            "Active energy is a running total, merged as steps are: each quarter hour takes its energy from the highest source in this list that recorded any then."
+        case .sleep:
+            "Each moment of the night belongs to the highest source in this list that recorded sleep then, and its stages come from that source. Time in bed is merged on its own."
+        case .heartRate:
+            "Every heart rate reading is kept, but in a minute when two sources both have readings, only the higher source's count."
         }
     }
 
@@ -299,7 +305,7 @@ struct MergeCheckView: View {
                 Grid(horizontalSpacing: Theme.tileGap) {
                     GridRow {
                         FigureTile(label: "Days checked", value: "\(days.count)")
-                        FigureTile(label: "Matching", value: "\(matching)", unit: measure == .steps ? "within 1%" : "within 1 bpm")
+                        FigureTile(label: "Matching", value: "\(matching)", unit: measure.kind == .daily ? "within 1 \(measure.unit)" : "within 1%")
                         FigureTile(label: "Off", value: "\(days.count - matching)", unit: days.count - matching > 0 ? "to look into" : nil)
                     }
                 }
@@ -350,7 +356,7 @@ struct MergeCheckView: View {
                         Text(Format.dayLabel(d.day)).frame(maxWidth: .infinity, alignment: .leading)
                         Text(d.appValue.map { Format.value($0, measure) } ?? "None").frame(width: 100, alignment: .trailing)
                         Text(Format.value(d.appleValue, measure)).frame(width: 110, alignment: .trailing)
-                        Text(d.difference.map { Format.signed($0, measure) } ?? "–").frame(width: 100, alignment: .trailing)
+                        Text(d.appValue.map { Format.signed(Format.rounded($0, measure) - Format.rounded(d.appleValue, measure), measure) } ?? "–").frame(width: 100, alignment: .trailing)
                         resultLabel(d, measure).frame(width: 170, alignment: .leading).padding(.leading, 16)
                     }
                     .monospacedDigit()
@@ -388,7 +394,7 @@ struct MergeCheckView: View {
     private var suggestions: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Days worth checking").font(Theme.sectionTitle)
-            Text("Recent days when more than one source recorded \(model.mergeMeasure == .steps ? "steps" : "resting heart rate"), so the merge had work to do.")
+            Text("Recent days when more than one source recorded \(model.mergeMeasure.title.lowercased()), so the merge had work to do.")
                 .font(Theme.caption).foregroundStyle(Theme.textSecondary)
             ForEach(suggested.filter { s in !days.contains { $0.day == s.day } }, id: \.day) { s in
                 HStack {
@@ -443,13 +449,31 @@ struct AddDaySheet: View {
     @State private var date = Date()
     @State private var text = ""
 
+    private var prompt: String {
+        switch measure {
+        case .steps: "e.g. 12,480"
+        case .restingHeartRate: "e.g. 58"
+        case .activeEnergy: "e.g. 640"
+        case .sleep: "minutes, e.g. 452 for 7 hr 32 min"
+        case .heartRate: "e.g. 71"
+        }
+    }
+
+    private var help: String {
+        switch measure {
+        case .steps: "In the Health app, open Steps, choose D, and go to that day. Type the total shown."
+        case .restingHeartRate: "In the Health app, open Resting Heart Rate, choose D, and go to that day. Type the figure shown."
+        case .activeEnergy: "In the Health app, open Active Energy, choose D, and go to that day. Type the total shown, in kilocalories."
+        case .sleep: "In the Health app, open Sleep, choose D, and go to the morning the night ended. Type Time Asleep in minutes."
+        case .heartRate: "In the Health app, open Heart Rate, choose D, go to that day, and tap Show More Heart Rate Data. Type the average shown."
+        }
+    }
+
     var body: some View {
         Form {
             DatePicker("Day", selection: $date, in: ...Date(), displayedComponents: .date)
-            TextField("Apple Health shows", text: $text, prompt: Text(measure == .steps ? "e.g. 12,480" : "e.g. 58"))
-            Text(measure == .steps
-                 ? "In the Health app, open Steps, choose D, and go to that day. Type the total shown."
-                 : "In the Health app, open Resting Heart Rate, choose D, and go to that day. Type the figure shown.")
+            TextField("Apple Health shows", text: $text, prompt: Text(prompt))
+            Text(help)
                 .font(Theme.caption).foregroundStyle(Theme.textSecondary)
         }
         .formStyle(.grouped)
@@ -531,13 +555,16 @@ struct DayRecordsView: View {
 }
 
 extension Format {
+    /// A figure as the table shows it: to the whole unit.
+    static func rounded(_ v: Double, _ m: MergedMeasure) -> Double { v.rounded() }
+
     static func value(_ v: Double, _ m: MergedMeasure) -> String {
-        m == .steps ? Int(v.rounded()).formatted() : String(format: "%.0f", v)
+        Int(rounded(v, m)).formatted()
     }
 
+    /// A difference between two shown figures, so it never reads "+0".
     static func signed(_ v: Double, _ m: MergedMeasure) -> String {
-        let s = value(abs(v), m)
-        return abs(v) < 0.5 ? "0" : (v > 0 ? "+" : "−") + s
+        v == 0 ? "0" : (v > 0 ? "+" : "−") + value(abs(v), m)
     }
 
     static func percent(_ f: Double) -> String {

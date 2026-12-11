@@ -294,7 +294,7 @@ struct SourcesTile: View {
 
     private func provides(_ s: PriorityRow) -> String {
         let m = chart.measure
-        if m.merged == .restingHeartRate { return "One value a day" }
+        if m.mergeKind == .daily { return "One value a day" }
         switch m.kind {
         case .reading: return s.recordCount > 0 && s.first != nil && s.last != nil
             && Double(s.recordCount) < (s.last!.timeIntervalSince(s.first!) / 86400) * 1.5 ? "About one a day" : "Readings"
@@ -310,8 +310,12 @@ struct SourcesTile: View {
     }
 
     private var footnote: String {
-        if chart.measure.merged != nil { return "Where two sources overlap, the higher one in the order is used." }
-        return "Not merged yet: each hour shows the highest source in the order that has data then."
+        switch chart.measure.mergeKind {
+        case .total: return "Each quarter hour is counted once, from the highest source in the order that has data then."
+        case .stretch: return "Each moment belongs to the highest source in the order that covers it."
+        case .daily: return "Each day takes the value from the highest source in the order that has one."
+        case .readings: return "Every reading is kept, except that in a minute two sources share, the higher one's is used."
+        }
     }
 }
 
