@@ -120,9 +120,9 @@ struct PrioritiesView: View {
         case .activeEnergy:
             "Active energy is a running total, merged as steps are: each quarter hour takes its energy from the highest source in this list that recorded any then."
         case .sleep:
-            "Each moment of the night belongs to the highest source in this list that recorded sleep then, and its stages come from that source. Time in bed is merged on its own."
+            "Each moment of the night belongs to the highest source in this list that recorded sleep then, and its stages come from that source. Awake and time in bed are merged on their own, so a short awake spell on one source doesn't hide another's sleep."
         case .heartRate:
-            "Every heart rate reading is kept, but in a minute when two sources both have readings, only the higher source's count."
+            "Every heart rate reading from every source in use is kept, as in the Health app."
         }
     }
 

@@ -41,7 +41,9 @@ public enum MergeKind: String, Sendable, CaseIterable {
     }
 }
 
-/// The rule for readings. The brief proposes the first; Apple Health may keep every reading.
+/// The rule for readings. The brief proposed the first, but Apple Health keeps every reading: on
+/// checked days the Health app's heart rate range matched keeping every reading, and once its high
+/// was a band's reading that the first rule leaves out because the watch read in the same minute.
 public enum ReadingsRule: String, Sendable {
     /// Every reading, but where two sources have one in the same minute, only the higher source's.
     case higherSourcePerMinute

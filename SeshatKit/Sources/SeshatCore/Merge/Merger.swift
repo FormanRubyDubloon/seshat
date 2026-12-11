@@ -70,7 +70,7 @@ public enum Merger {
     // MARK: Merging
 
     /// The rule readings are merged by. See `ReadingsRule`.
-    public static var readingsRule: ReadingsRule = .higherSourcePerMinute
+    public static var readingsRule: ReadingsRule = .keepAll
 
     /// Merges every metric by the one order. Called at the end of each import and after any change
     /// to the order.
@@ -236,10 +236,18 @@ public enum Merger {
         try flush()
     }
 
-    /// Which layer of a stretch metric a record belongs to. Sleep has two that are merged apart:
-    /// time in bed, and asleep or awake (with stages). Other stretches have one.
+    /// Which layer of a stretch metric a record belongs to. Sleep has three that are merged apart:
+    /// asleep (with stages), awake, and time in bed. Other stretches have one.
+    ///
+    /// Awake is apart from asleep because that is what matches the Health app: a watch's short
+    /// awake spells do not hide a band's sleep at the same moments.
     static func layer(_ identifier: String, _ value: String?) -> Int {
-        identifier == Summaries.sleepIdentifier && value == "HKCategoryValueSleepAnalysisInBed" ? 1 : 0
+        guard identifier == Summaries.sleepIdentifier else { return 0 }
+        switch value {
+        case "HKCategoryValueSleepAnalysisInBed": return 1
+        case "HKCategoryValueSleepAnalysisAwake": return 2
+        default: return 0
+        }
     }
 
     /// Stretches of time: each moment belongs to the highest device that covers it, and its value

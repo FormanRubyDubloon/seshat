@@ -212,14 +212,14 @@ private func seedValues(_ database: AppDatabase, _ measure: MergedMeasure, kind:
     #expect(MergeKind.of("HKQuantityTypeIdentifierSomethingNew") == .readings)
 }
 
-@Test func readingsInTheSameMinuteKeepTheHigherSource() throws {
+@Test func readingsKeepEveryReadingFromEveryUsedSource() throws {
     let database = try db()
     try seedValues(database, .heartRate, kind: "reading", [
         ("Watch", "watch", day + 3600, day + 3600, 60),
-        ("Band", "app", day + 3630, day + 3630, 90),      // same minute as the watch: left out
-        ("Band", "app", day + 7200, day + 7200, 80),      // the band alone: kept
+        ("Band", "app", day + 3630, day + 3630, 90),      // same minute as the watch: kept too, as in Apple Health
+        ("Band", "app", day + 7200, day + 7200, 80),
     ])
-    #expect(try database.pool.read { try MergeCheck.value(.heartRate, dayStart: day, $0) } == 70)
+    #expect(try database.pool.read { try MergeCheck.value(.heartRate, dayStart: day, $0) } == 230.0 / 3)
     #expect(try database.pool.read { try MergeCheck.averageKeepingEveryReading(.heartRate, dayStart: day, $0) } == 230.0 / 3)
 }
 
@@ -227,7 +227,7 @@ private func seedValues(_ database: AppDatabase, _ measure: MergedMeasure, kind:
     let database = try db()
     let night = day - 2 * 3600   // 22:00 the evening before
     try seedValues(database, .sleep, kind: "category", [
-        // The watch: 23:00-03:00, deep then core, with an awake stretch it owns.
+        // The watch: 23:00-03:00, deep, awake, then core.
         ("Watch", "watch", night + 3600, night + 3 * 3600, "HKCategoryValueSleepAnalysisAsleepDeep"),
         ("Watch", "watch", night + 3 * 3600, night + 4 * 3600, "HKCategoryValueSleepAnalysisAwake"),
         ("Watch", "watch", night + 4 * 3600, night + 5 * 3600, "HKCategoryValueSleepAnalysisAsleepCore"),
@@ -236,14 +236,15 @@ private func seedValues(_ database: AppDatabase, _ measure: MergedMeasure, kind:
         // In bed is merged apart, so the phone's time in bed takes nothing from either.
         ("Phone", "phone", night, night + 9 * 3600, "HKCategoryValueSleepAnalysisInBed"),
     ])
-    // Asleep: watch 2 h deep + 1 h core, band 1 h before and 3 h after: 7 h. The watch's awake hour is not sleep.
-    #expect(try database.pool.read { try MergeCheck.value(.sleep, dayStart: day, $0) } == 7 * 60)
+    // Asleep: watch 2 h deep + 1 h core; the band fills 1 h before, the watch's awake hour (awake is
+    // merged apart from asleep, as Apple Health does), and 3 h after: 8 h.
+    #expect(try database.pool.read { try MergeCheck.value(.sleep, dayStart: day, $0) } == 8 * 60)
     let stages = try database.pool.read { db in
         try Row.fetchAll(db, sql: "SELECT category, sum(value) FROM merged GROUP BY category").reduce(into: [String: Double]()) { $0[$1[0]] = $1[1] }
     }
     #expect(stages["HKCategoryValueSleepAnalysisAsleepDeep"] == 120)
     #expect(stages["HKCategoryValueSleepAnalysisAwake"] == 60)
-    #expect(stages["HKCategoryValueSleepAnalysisAsleepUnspecified"] == 240)
+    #expect(stages["HKCategoryValueSleepAnalysisAsleepUnspecified"] == 300)
     #expect(stages["HKCategoryValueSleepAnalysisInBed"] == 540)
 }
 

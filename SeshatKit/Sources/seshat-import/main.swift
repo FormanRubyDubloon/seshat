@@ -45,7 +45,7 @@ if input == "merge" {
         }
         for c in try MergeCheck.days(m, in: database) {
             var line = "  check \(c.day): Apple \(c.appleValue), here \(c.appValue.map { String(format: "%.2f", $0) } ?? "-") \(c.isMatch(m) ? "match" : "NO MATCH")"
-            if m.kind == .readings, let start = Merger.dayStart(key: c.day),
+            if m.kind == .readings, Merger.readingsRule != .keepAll, let start = Merger.dayStart(key: c.day),
                let all = try database.pool.read({ try MergeCheck.averageKeepingEveryReading(m, dayStart: start, $0) }) {
                 let alt = CheckDay(day: c.day, appValue: all, appleValue: c.appleValue)
                 line += String(format: "; keeping every reading %.2f %@", all, alt.isMatch(m) ? "match" : "NO MATCH")

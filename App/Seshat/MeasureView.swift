@@ -314,7 +314,7 @@ struct SourcesTile: View {
         case .total: return "Each quarter hour is counted once, from the highest source in the order that has data then."
         case .stretch: return "Each moment belongs to the highest source in the order that covers it."
         case .daily: return "Each day takes the value from the highest source in the order that has one."
-        case .readings: return "Every reading is kept, except that in a minute two sources share, the higher one's is used."
+        case .readings: return "Every reading from every source in use is kept."
         }
     }
 }
