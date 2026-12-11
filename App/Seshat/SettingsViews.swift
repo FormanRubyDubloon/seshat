@@ -67,14 +67,14 @@ struct PrioritiesView: View {
                     Text("Sources and priorities").font(Theme.screenTitle)
                     Spacer()
                     MeasurePicker()
-                    Button("Use Apple Health's Order") { change { try Merger.resetPriorities(model.mergeMeasure, in: $0) } }
-                        .help("Watches first, then other wearables, then phones, then other apps")
+                    Button("Use Apple Health's Order") { change { try SourceOrder.resetOrder(in: $0) } }
+                        .help("Watches first, then apps from other wearables, then phones, then other apps")
                 }
                 Text(explanation).font(Theme.body).fixedSize(horizontal: false, vertical: true)
 
                 VStack(alignment: .leading, spacing: 8) {
                     PriorityList(rows: $rows) { change(rows: $0) }
-                    Text("Drag a row to change the order. Untick \u{201C}Used\u{201D} to leave a source out of this measure.")
+                    Text("One order for every metric. Drag a row to change it. Untick \u{201C}Used\u{201D} to leave a source out of every metric.")
                         .font(Theme.caption).foregroundStyle(Theme.textSecondary)
                 }
                 .tile()
@@ -94,11 +94,11 @@ struct PrioritiesView: View {
                 HStack {
                     if merging {
                         ProgressView().controlSize(.small)
-                        Text("Merging \(model.mergeMeasure.title.lowercased())…").font(Theme.body)
+                        Text("Merging every metric…").font(Theme.body)
                     } else if let error {
                         Label(error, systemImage: "exclamationmark.triangle").font(Theme.body)
                     } else {
-                        Text("Changing the order re-merges this measure. Charts update when it finishes.").font(Theme.body)
+                        Text("Changing the order re-merges every metric. Charts update when it finishes.").font(Theme.body)
                     }
                     Spacer()
                     Button("Check Against Apple Health") { model.settingsItem = .check }
@@ -124,7 +124,7 @@ struct PrioritiesView: View {
         guard let db = model.database else { return }
         let measure = model.mergeMeasure
         let result = await Task.detached { () -> ([PriorityRow], CoverageSnapshot?) in
-            let rows = (try? Merger.priorities(measure, in: db)) ?? []
+            let rows = (try? SourceOrder.order(in: db)) ?? []
             let coverage = measure == .steps ? (try? CoverageSnapshot.load(measure, in: db)) ?? nil : nil
             return (rows, coverage)
         }.value
@@ -134,7 +134,7 @@ struct PrioritiesView: View {
 
     private func change(rows newRows: [PriorityRow]) {
         rows = newRows
-        change { try Merger.setPriorities(model.mergeMeasure, newRows, in: $0) }
+        change { try SourceOrder.setOrder(newRows, in: $0) }
     }
 
     /// Runs a re-merge in the background, then reloads every screen that reads the merge.
@@ -168,7 +168,7 @@ struct PriorityList: View {
                         Image(systemName: "line.3.horizontal").foregroundStyle(Theme.textSecondary).frame(width: 24)
                         Text("\(index + 1)").monospacedDigit().frame(width: 44, alignment: .leading)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(row.name.isEmpty ? "Unnamed source" : row.name)
+                            Text((row.name.isEmpty ? "Unnamed source" : row.name) + (row.isApp ? "" : " (\(row.deviceCount) device\(row.deviceCount == 1 ? "" : "s"))"))
                             Text(kindLabel(row.kind)).font(Theme.caption).foregroundStyle(Theme.textSecondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -214,6 +214,7 @@ struct PriorityList: View {
         switch kind {
         case "watch": "Watch"
         case "phone": "Phone"
+        case "unsorted": "Not sorted"
         default: "App"
         }
     }

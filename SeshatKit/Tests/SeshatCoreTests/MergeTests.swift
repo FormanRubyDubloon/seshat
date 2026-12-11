@@ -20,8 +20,10 @@ private func seed(_ database: AppDatabase, _ measure: MergedMeasure, _ rows: [(s
                 """, arguments: [measure.rawValue, r.source, r.start, r.end, r.value])
         }
         try Devices.refresh(db)
-        // Devices.refresh sorts devices by their hardware, which these records lack; keep the test's kinds.
+        // Devices.refresh sorts devices by their hardware, which these records lack; keep the test's kinds
+        // and build the sources from them.
         for r in rows { try db.execute(sql: "UPDATE devices SET kind = ? WHERE name = ?", arguments: [r.kind, r.source]) }
+        try SourceOrder.build(db)
         try Merger.mergeAll(db)
     }
 }
@@ -59,16 +61,16 @@ private let day = Merger.dayStart(key: "2026-12-05")!
     #expect(abs((total ?? 0) - 1350) < 1e-6)
 
     // Put the phone first: now the watch only adds its first, uncovered half.
-    let order = try Merger.priorities(.steps, in: database)
-    #expect(order.map(\.name) == ["Watch", "Phone"])
-    try Merger.setPriorities(.steps, order.reversed(), in: database)
+    let order = try SourceOrder.order(in: database)
+    #expect(order.map(\.name) == ["Apple Watch", "iPhone"])
+    try SourceOrder.setOrder(order.reversed(), in: database)
     let reversed = try database.pool.read { try MergeCheck.value(.steps, dayStart: day, $0) }
     #expect(abs((reversed ?? 0) - 1150) < 1e-6)
 
     // Leave the phone out altogether.
-    var unused = try Merger.priorities(.steps, in: database)
+    var unused = try SourceOrder.order(in: database)
     unused[0].used = false
-    try Merger.setPriorities(.steps, unused, in: database)
+    try SourceOrder.setOrder(unused, in: database)
     #expect(try database.pool.read { try MergeCheck.value(.steps, dayStart: day, $0) } == 1000)
 }
 
@@ -104,4 +106,77 @@ private let day = Merger.dayStart(key: "2026-12-05")!
     #expect(try MergeCheck.days(.steps, in: database)[0].isMatch(.steps) == false)
     let records = try MergeCheck.records(.steps, day: "2026-12-05", in: database)
     #expect(records.count == 1 && records[0].counted == 10_000)
+}
+
+@Test func devicesOfOneTypeBecomeOneSourceNewestFirst() throws {
+    let database = try db()
+    try seed(database, .steps, [
+        ("Old phone", "phone", day - 400 * 86400, day - 400 * 86400 + 900, 10),
+        ("New phone", "phone", day + 3600, day + 4500, 200),
+        ("Watch", "watch", day + 7200, day + 8100, 100),
+        ("Band", "app", day + 3600, day + 4500, 999),
+        ("Diary", "app", day + 3600, day + 3600, 1),
+    ])
+    let order = try SourceOrder.order(in: database)
+    // Watches, then apps from other wearables (none by name here), phones, then other apps; most recent first.
+    #expect(order.map(\.name) == ["Apple Watch", "iPhone", "Band", "Diary"])
+    #expect(order[1].deviceCount == 2 && !order[1].isApp)
+    let flat = try database.pool.read { db in try SourceOrder.flatOrder(db) }
+    let names = try database.pool.read { db in try flat.map { try String.fetchOne(db, sql: "SELECT name FROM devices WHERE id = ?", arguments: [$0])! } }
+    #expect(names == ["Watch", "New phone", "Old phone", "Band", "Diary"])
+    // The phone outranks the band in the quarter hour they share.
+    let total = try database.pool.read { try MergeCheck.value(.steps, dayStart: day, $0) }
+    #expect(total == 300)
+}
+
+@Test func mergeTakesTheOrderAsAList() throws {
+    let database = try db()
+    try seed(database, .steps, [
+        ("Watch", "watch", day + 3600, day + 4500, 100),
+        ("Band", "app", day + 3600, day + 4500, 999),
+    ])
+    let band = try database.pool.read { try Int64.fetchOne($0, sql: "SELECT id FROM devices WHERE name = 'Band'")! }
+    try database.pool.write { db in try Merger.merge(.steps, order: [band], db) }
+    #expect(try database.pool.read { try MergeCheck.value(.steps, dayStart: day, $0) } == 999)
+}
+
+@Test func aNewDeviceJoinsItsTypeAtTheTop() throws {
+    let database = try db()
+    try seed(database, .steps, [("Watch", "watch", day + 3600, day + 4500, 100), ("Band", "app", day, day + 900, 5)])
+    try database.pool.write { db in
+        try db.execute(sql: "INSERT INTO devices (name, kind) VALUES ('Second watch', 'watch'), ('Scale', 'app')")
+        try SourceOrder.ensureSources(db)
+    }
+    let order = try SourceOrder.order(in: database)
+    #expect(order.map(\.name) == ["Apple Watch", "Band", "Scale"])
+    let watches = try Devices.all(in: database).filter { $0.sourceID == order[0].sourceID }.sorted { $0.position < $1.position }
+    #expect(watches.map(\.name) == ["Second watch", "Watch"])
+    #expect(try database.pool.read { try Bool.fetchOne($0, sql: "SELECT is_new FROM devices WHERE name = 'Second watch'") } == true)
+}
+
+@Test func thePrototypesStepsOrderIsTheStartingOrder() throws {
+    let database = try db()
+    try seed(database, .steps, [
+        ("Watch", "watch", day + 3600, day + 4500, 100),
+        ("Phone", "phone", day + 3600, day + 4500, 200),
+        ("WHOOP", "app", day + 3600, day + 4500, 300),
+        ("Diary", "app", day + 3600, day + 3600, 1),
+    ])
+    try database.pool.write { db in
+        // As the prototype held it: one order for steps, by device, the band below the phone and unticked.
+        try db.execute(sql: "CREATE TABLE priorities (measure_id INTEGER, source_id INTEGER, position INTEGER, used INTEGER)")
+        let ids = Dictionary(uniqueKeysWithValues: try Row.fetchAll(db, sql: "SELECT name, id FROM devices").map { ($0[0] as String, $0[1] as Int64) })
+        for (i, (name, used)) in [("Watch", 1), ("Phone", 1), ("WHOOP", 0)].enumerated() {
+            try db.execute(sql: "INSERT INTO priorities VALUES ((SELECT id FROM measures), ?, ?, ?)", arguments: [ids[name]!, i, used])
+        }
+        try db.execute(sql: "INSERT INTO boards (id, name, position, source_id) VALUES (1, 'Overview', 0, ?)", arguments: [ids["Phone"]!])
+        try SourceOrder.moveFromPrototype(db)
+    }
+    let order = try SourceOrder.order(in: database)
+    // WHOOP stays below the phones, as in the steps order, though a band's app would otherwise come above them.
+    #expect(order.map(\.name) == ["Apple Watch", "iPhone", "WHOOP", "Diary"])
+    let whoop = try Devices.all(in: database).first { $0.name == "WHOOP" }!
+    #expect(whoop.used == false)
+    let board = try database.pool.read { try Int64.fetchOne($0, sql: "SELECT source_id FROM boards WHERE id = 1") }
+    #expect(board == order[1].sourceID)
 }

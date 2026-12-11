@@ -57,7 +57,7 @@ public enum Devices {
             """)
         try refreshCounts(db)
         try classify(db)
-        try ensureSources(db)
+        try SourceOrder.ensureSources(db)
     }
 
     /// After a feed file: counts and dates, and a kind and source for any device seen for the first
@@ -67,7 +67,7 @@ public enum Devices {
         try refreshCounts(db)
         try db.execute(sql: "UPDATE devices SET kind = ?, kind_reason = ? WHERE kind IS NULL",
                        arguments: [DeviceKind.unsorted.rawValue, "Seen only in the Health Auto Export feed, which gives no hardware details."])
-        try ensureSources(db)
+        try SourceOrder.ensureSources(db)
     }
 
     /// Records, workouts and correlations per device, with the first and last dates among them.
@@ -191,21 +191,28 @@ public enum Devices {
         }
     }
 
-    /// Every device gets a source. For now each device is a source of its own, with the same id,
-    /// so the per-measure priority orders keep working unchanged; combining devices of one type
-    /// into one source is the next step.
-    static func ensureSources(_ db: Database) throws {
+    /// The first step's sources: each device a source of its own, with the same id. Kept as it was
+    /// for the v6 migration only; `SourceOrder.ensureSources` combines devices by type.
+    static func ensureSourcesOneToOne(_ db: Database) throws {
         let next = (try Int.fetchOne(db, sql: "SELECT max(position) FROM sources") ?? -1) + 1
         try db.execute(sql: """
             INSERT INTO sources (id, name, kind, position, used, is_app)
               SELECT id, trim(name), coalesce(kind, 'unsorted'), ? + row_number() OVER (ORDER BY id) - 1, 1, coalesce(kind, 'unsorted') = 'app'
               FROM devices WHERE source_id IS NULL;
             UPDATE devices SET source_id = id, position = 0 WHERE source_id IS NULL;
-            -- A source holding one device follows that device's kind.
-            UPDATE sources SET kind = d.kind, is_app = d.kind = 'app'
-              FROM (SELECT source_id, min(kind) AS kind FROM devices GROUP BY source_id HAVING count(*) = 1) AS d
-              WHERE d.source_id = sources.id;
             """, arguments: [next])
+    }
+
+    /// Per-measure counts, device counts and kinds, as the v6 migration left them.
+    static func refreshForV6(_ db: Database) throws {
+        try db.execute(sql: """
+            DELETE FROM measure_devices;
+            INSERT INTO measure_devices (measure_id, device_id, record_count, first, last)
+              SELECT measure_id, device_id, count(*), min(start), max(end) FROM records GROUP BY measure_id, device_id;
+            """)
+        try refreshCounts(db)
+        try classify(db)
+        try ensureSourcesOneToOne(db)
     }
 
     /// Each device's source, for reading records (which point at devices) by source.

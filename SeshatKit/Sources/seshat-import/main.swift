@@ -20,13 +20,26 @@ let database = try AppDatabase(url: dbURL)
 
 // `seshat-import merge [--db path]`: re-merge and print the days worth checking.
 if input == "merge" {
-    for m in MergedMeasure.allCases {
-        let t = Date()
-        try Merger.merge(m, in: database)
-        print("\(m.title): merged in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
-        for p in try Merger.priorities(m, in: database) {
-            print("  \(p.position + 1). \(p.name) [\(p.kind)] \(p.recordCount) records\(p.used ? "" : " (not used)")")
+    let devices = try Devices.all(in: database)
+    print("The one order:")
+    for p in try SourceOrder.order(in: database) {
+        print("  \(p.position + 1). \(p.name) [\(p.kind)] \(p.deviceCount) device\(p.deviceCount == 1 ? "" : "s"), \(p.recordCount) records\(p.used ? "" : " (not used)")")
+        if !p.isApp {
+            for d in devices where d.sourceID == p.sourceID {
+                print("       \(d.position + 1). \(d.name.trimmingCharacters(in: .whitespaces)) \(d.recordCount) records\(d.used ? "" : " (not used)")")
+            }
         }
+    }
+    var t = Date()
+    try database.pool.write { db in try Merger.mergeAll(db) }
+    print("Merged steps and resting heart rate in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+    if args.contains("--summaries") {
+        t = Date()
+        try database.pool.write { db in try Summaries.buildAll(db) }
+        print("Rebuilt every chart summary in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+    }
+    for m in MergedMeasure.allCases {
+        print(m.title)
         for d in try MergeCheck.suggestedDays(m, in: database) {
             print("  \(d.day): \(String(format: "%.1f", d.value)) from \(d.sources) sources")
         }

@@ -26,6 +26,8 @@ public struct CheckDay: Sendable, Identifiable, Hashable {
 public struct DayRecord: Sendable, Identifiable, Hashable {
     public var id: Int64
     public var source: String
+    /// The device's name as it appears in the export.
+    public var device: String
     public var position: Int
     public var start: Date
     public var end: Date
@@ -98,15 +100,14 @@ public enum MergeCheck {
         return try database.pool.read { db in
             guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return [] }
             let rows = try Row.fetchAll(db, sql: """
-                SELECT r.id, s.name, COALESCE(p.position, 999) AS position, r.start, r.end, r.value,
+                SELECT r.id, s.name, d.name AS device, s.position AS position, d.position AS inner, r.start, r.end, r.value,
                        (SELECT sum(m.value) FROM merged m WHERE m.record_id = r.id) AS counted,
-                       (SELECT count(*) FROM merged m WHERE m.measure_id = r.measure_id AND m.start = ? AND m.source_id = d.source_id) AS daily_used
+                       (SELECT count(*) FROM merged m WHERE m.measure_id = r.measure_id AND m.start = ? AND m.device_id = r.device_id) AS daily_used
                 FROM records r
                 JOIN devices d ON d.id = r.device_id
                 JOIN sources s ON s.id = d.source_id
-                LEFT JOIN priorities p ON p.measure_id = r.measure_id AND p.source_id = d.source_id
                 WHERE r.measure_id = ? AND r.start < ? AND r.end >= ? AND r.start >= ? - 864000
-                ORDER BY position, r.start
+                ORDER BY position, inner, r.start
                 """, arguments: [dayStart, measureID, dayEnd, dayStart, dayStart])
             return rows.map { row in
                 let value: Double = row["value"]
@@ -114,6 +115,7 @@ public enum MergeCheck {
                     ? ((row["daily_used"] as Int) > 0 ? value : 0)
                     : (row["counted"] ?? 0)
                 return DayRecord(id: row["id"], source: (row["name"] as String).trimmingCharacters(in: .whitespaces),
+                                 device: (row["device"] as String).trimmingCharacters(in: .whitespaces),
                                  position: row["position"],
                                  start: Date(timeIntervalSince1970: TimeInterval(row["start"] as Int64)),
                                  end: Date(timeIntervalSince1970: TimeInterval(row["end"] as Int64)),
@@ -165,8 +167,10 @@ public struct CoverageSnapshot: Sendable {
         try database.pool.read { db in
             guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return nil }
             let order = try Row.fetchAll(db, sql: """
-                SELECT p.source_id, s.name, p.position FROM priorities p JOIN sources s ON s.id = p.source_id
-                WHERE p.measure_id = ? AND p.used = 1 ORDER BY p.position
+                SELECT s.id, s.name, s.position FROM sources s
+                WHERE s.used = 1 AND EXISTS (SELECT 1 FROM devices d JOIN measure_devices md ON md.device_id = d.id
+                                             WHERE d.source_id = s.id AND d.used = 1 AND md.measure_id = ?)
+                ORDER BY s.position
                 """, arguments: [measureID])
             guard order.count >= 2, let last = try Int64.fetchOne(db, sql: "SELECT max(start) FROM records WHERE measure_id = ?", arguments: [measureID]) else { return nil }
             var day = Merger.dayStart(last)

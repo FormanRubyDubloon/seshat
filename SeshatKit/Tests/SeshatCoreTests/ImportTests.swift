@@ -172,9 +172,10 @@ private func tempDatabase() throws -> AppDatabase {
     let kinds = Dictionary(uniqueKeysWithValues: try Devices.all(in: db).map { ($0.name, $0.kind) })
     #expect(kinds == ["Buck": .watch, "Isaac's iPhone": .phone, "Clock": .app, "Blood Oxygen": .app, "Withings": .app, "WHOOP": .app])
     try db.pool.read { (db: Database) throws -> Void in
-        // Every device has a source of its own, for now with the same id.
-        #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM devices WHERE source_id IS NULL OR source_id != id") == 0)
-        #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM sources") == 6)
+        // Every device has a source: one for the watch, one for the phone, and one for each app.
+        #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM devices WHERE source_id IS NULL") == 0)
+        #expect(try String.fetchAll(db, sql: "SELECT name FROM sources ORDER BY position") ==
+                ["Apple Watch", "Withings", "WHOOP", "iPhone", "Clock", "Blood Oxygen"])
         #expect(try Int.fetchOne(db, sql: "SELECT record_count FROM devices WHERE name = 'Buck'") == 2)
     }
 }

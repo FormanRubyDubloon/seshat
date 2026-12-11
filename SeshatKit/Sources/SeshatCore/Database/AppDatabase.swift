@@ -305,7 +305,22 @@ public final class AppDatabase: Sendable {
                     is_app INTEGER NOT NULL         -- 1: one app; 0: a set of devices
                 );
                 """)
-            try Devices.refresh(db)
+            try Devices.refreshForV6(db)
+        }
+        m.registerMigration("v7-combined-sources") { db in
+            // Second brief, step 2. Devices of one type become one source, and one order held on
+            // sources and devices replaces the prototype's order per measure.
+            try db.execute(sql: """
+                ALTER TABLE devices ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0;   -- joined a source in a later import; not yet seen
+                ALTER TABLE merged ADD COLUMN device_id INTEGER;                     -- merged.source_id is now the combined source
+                """)
+            try SourceOrder.moveFromPrototype(db)
+            try db.execute(sql: "DROP TABLE priorities")
+            // Everything keyed by source (merges, per-source chart lines) is rebuilt for the combined sources.
+            if try Int.fetchOne(db, sql: "SELECT count(*) FROM measure_devices") ?? 0 > 0 {
+                try Merger.mergeAll(db)
+                try Summaries.buildAll(db)
+            }
         }
         return m
     }

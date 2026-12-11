@@ -75,15 +75,18 @@ public enum Summaries {
         guard kind != .correlation else { return }
         if clear { try db.execute(sql: "DELETE FROM summaries WHERE measure_id = ?", arguments: [measureID]) }
 
-        let order = try Merger.ensurePriorities(measureID: measureID, db).filter(\.used).map(\.sourceID)
+        let order = try SourceOrder.usedSources(db)
         let rank = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
 
         // 1. Every source alone, by hour.
         var perSource: [Int64: [Int64: Bucket]] = [:]
         let sourceOf = try Devices.sourceOf(db)
+        // Devices left out ("Used" off on the device or its source) are left out of every line.
+        let used = Set(try SourceOrder.flatOrder(db))
         let cursor = try Row.fetchCursor(db, sql: "SELECT device_id, start, end, value FROM records WHERE measure_id = ?", arguments: [measureID])
         while let row = try cursor.next() {
             let device: Int64 = row[0], start: Int64 = row[1], end: Int64 = row[2]
+            guard used.contains(device) else { continue }
             let source = sourceOf[device] ?? device
             switch kind {
             case .reading:
