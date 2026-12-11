@@ -17,7 +17,7 @@ import GRDB
         let rows = try database.pool.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT m.identifier, s.name, count(*) AS n, datetime(min(r.start), 'unixepoch') AS first, datetime(max(r.start), 'unixepoch') AS last
-                FROM records r JOIN measures m ON m.id = r.measure_id JOIN sources s ON s.id = r.source_id
+                FROM records r JOIN measures m ON m.id = r.measure_id JOIN devices s ON s.id = r.device_id
                 WHERE r.import_id = ? GROUP BY 1, 2 ORDER BY 3 DESC
                 """, arguments: [r.id])
         }

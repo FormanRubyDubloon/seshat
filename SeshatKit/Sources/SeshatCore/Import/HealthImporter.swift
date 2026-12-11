@@ -84,7 +84,7 @@ public final class HealthImporter: @unchecked Sendable {
             ] {
                 try db.execute(sql: sql, arguments: [importID])
             }
-            try Self.refreshMeasureSources(db)
+            try Devices.refresh(db)
             try Merger.mergeAll(db)
             try Summaries.buildAll(db)
             try Boards.createStartingBoards(db)
@@ -272,7 +272,7 @@ public final class HealthImporter: @unchecked Sendable {
         progress.setStage(.merging, .working)
         try database.pool.write { db in
             try FeedImporter.handOver(toExport: importID, db)
-            try Self.refreshMeasureSources(db)
+            try Devices.refresh(db)
             try Merger.mergeAll(db)
         }
         progress.setStage(.merging, .done)
@@ -313,37 +313,6 @@ public final class HealthImporter: @unchecked Sendable {
         }
         try database.pool.writeWithoutTransaction { db in try db.execute(sql: "PRAGMA optimize") }
         progress.setStage(.summaries, .done)
-    }
-
-    /// Record counts and dates per measure and source, and each source's kind.
-    static func refreshMeasureSources(_ db: Database) throws {
-        try db.execute(sql: """
-            DELETE FROM measure_sources;
-            INSERT INTO measure_sources (measure_id, source_id, record_count, first, last)
-              SELECT measure_id, source_id, count(*), min(start), max(end) FROM records GROUP BY measure_id, source_id;
-            """)
-        // A source is a watch or a phone when most of its records name such a device; otherwise an app.
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT r.source_id AS source, d.model AS model, count(*) AS n
-            FROM records r JOIN devices d ON d.id = r.device_id
-            GROUP BY r.source_id, d.model
-            """)
-        var best: [Int64: (String, Int)] = [:]
-        for row in rows {
-            let source: Int64 = row["source"]
-            let model: String = row["model"] ?? ""
-            let n: Int = row["n"]
-            let kind = model.contains("Watch") ? "watch" : model.contains("iPhone") ? "phone" : "app"
-            if kind == "app" { continue }
-            if (best[source]?.1 ?? 0) < n { best[source] = (kind, n) }
-        }
-        let totals = try Row.fetchAll(db, sql: "SELECT source_id, sum(record_count) AS n FROM measure_sources GROUP BY source_id")
-        for row in totals {
-            let source: Int64 = row["source_id"]
-            let total: Int = row["n"]
-            let kind = best[source].flatMap { $0.1 * 2 >= total ? $0.0 : nil } ?? "app"
-            try db.execute(sql: "UPDATE sources SET kind = ? WHERE id = ?", arguments: [kind, source])
-        }
     }
 }
 

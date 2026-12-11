@@ -22,9 +22,12 @@ private func makeExport(records: [String], extra: String = "") throws -> URL {
     return dir.deletingLastPathComponent()
 }
 
-private func record(_ type: String = "HKQuantityTypeIdentifierStepCount", source: String = "Watch", start: String, value: String, meta: String = "") -> String {
-    let device = "&lt;&lt;HKDevice: 0x\(Int.random(in: 1000...9999))&gt;, name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,2, software:10.0&gt;"
-    let open = #" <Record type="\#(type)" sourceName="\#(source)" sourceVersion="10.0" device="\#(device)" unit="count" creationDate="\#(start)" startDate="\#(start)" endDate="\#(start)" value="\#(value)""#
+private let watchHardware = "name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,2, software:10.0"
+
+private func record(_ type: String = "HKQuantityTypeIdentifierStepCount", source: String = "Watch", version: String = "10.0",
+                    hardware: String? = watchHardware, start: String, value: String, meta: String = "") -> String {
+    let device = hardware.map { #" device="&lt;&lt;HKDevice: 0x\#(Int.random(in: 1000...9999))&gt;, \#($0)&gt;""# } ?? ""
+    let open = #" <Record type="\#(type)" sourceName="\#(source)" sourceVersion="\#(version)"\#(device) unit="count" creationDate="\#(start)" startDate="\#(start)" endDate="\#(start)" value="\#(value)""#
     return meta.isEmpty ? open + "/>" : open + ">\n" + meta + "\n </Record>"
 }
 
@@ -62,11 +65,13 @@ private func tempDatabase() throws -> AppDatabase {
 
     try db.pool.read { (db: Database) throws -> Void in
         #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM records") == 4)
-        #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM devices") == 1) // memory address dropped
+        #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM hardware") == 1) // memory address dropped
         #expect(try String.fetchOne(db, sql: "SELECT metadata FROM records WHERE metadata IS NOT NULL") == #"{"HKMetadataKeyHeartRateMotionContext":"1"}"#)
         #expect(try String.fetchOne(db, sql: "SELECT value FROM records WHERE typeof(value) = 'text'") == "HKCategoryValueSleepAnalysisAsleepCore")
+        #expect(try String.fetchOne(db, sql: "SELECT kind FROM devices") == "watch")
         #expect(try String.fetchOne(db, sql: "SELECT kind FROM sources") == "watch")
-        #expect(try Int.fetchOne(db, sql: "SELECT record_count FROM measure_sources ms JOIN measures m ON m.id = ms.measure_id WHERE m.identifier LIKE '%StepCount'") == 2)
+        #expect(try Int.fetchOne(db, sql: "SELECT record_count FROM devices") == 4)
+        #expect(try Int.fetchOne(db, sql: "SELECT record_count FROM measure_devices ms JOIN measures m ON m.id = ms.measure_id WHERE m.identifier LIKE '%StepCount'") == 2)
     }
 }
 
@@ -144,4 +149,42 @@ private func tempDatabase() throws -> AppDatabase {
         if case .damagedZip = error as? ImportError { return true }
         return false
     }
+}
+
+@Test func devicesAreSortedByTheHardwareThatWroteThem() throws {
+    let phone = "name:iPhone, manufacturer:Apple Inc., model:iPhone, hardware:iPhone14,2, software:17.1"
+    let t = "2026-01-01 10:00:00 +0000"
+    let url = try makeExport(records: [
+        // A watch: Apple Watch hardware, and the version is the watch's own system version.
+        record(source: "Buck", start: t, value: "1"),
+        record(source: "Buck", hardware: nil, start: "2026-01-01 11:00:00 +0000", value: "2"), // no details: still Buck's
+        // A phone, likewise.
+        record(source: "Isaac's iPhone", version: "17.1", hardware: phone, start: t, value: "3"),
+        // Apps running on a phone and a watch: the hardware is Apple's, the version the app's.
+        record("HKCategoryTypeIdentifierSleepAnalysis", source: "Clock", version: "50", hardware: phone, start: t, value: "HKCategoryValueSleepAnalysisInBed"),
+        record("HKQuantityTypeIdentifierOxygenSaturation", source: "Blood Oxygen", version: "1", start: t, value: "0.97"),
+        // Apps with another maker's hardware, or none.
+        record("HKQuantityTypeIdentifierBodyMass", source: "Withings", version: "6.1", hardware: "name:Body Comp, manufacturer:Withings, model:Withings Scale", start: t, value: "80"),
+        record(source: "WHOOP", version: "70255", hardware: nil, start: t, value: "4"),
+    ])
+    let db = try tempDatabase()
+    _ = try HealthImporter(database: db).run(url: url)
+    let kinds = Dictionary(uniqueKeysWithValues: try Devices.all(in: db).map { ($0.name, $0.kind) })
+    #expect(kinds == ["Buck": .watch, "Isaac's iPhone": .phone, "Clock": .app, "Blood Oxygen": .app, "Withings": .app, "WHOOP": .app])
+    try db.pool.read { (db: Database) throws -> Void in
+        // Every device has a source of its own, for now with the same id.
+        #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM devices WHERE source_id IS NULL OR source_id != id") == 0)
+        #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM sources") == 6)
+        #expect(try Int.fetchOne(db, sql: "SELECT record_count FROM devices WHERE name = 'Buck'") == 2)
+    }
+}
+
+@Test func mixedOrMissingEvidenceIsNotSorted() {
+    var e = Devices.Evidence()
+    e.watchOwn = 50; e.phoneOwn = 50; e.watchHardware = 50; e.phoneHardware = 50; e.anyHardware = 100; e.total = 100; e.fromExport = 100
+    #expect(Devices.kind(for: e).0 == .unsorted)
+    var feedOnly = Devices.Evidence()
+    feedOnly.total = 10
+    #expect(Devices.kind(for: feedOnly).0 == .unsorted)
+    #expect(Devices.kind(for: Devices.Evidence()).0 == .unsorted)
 }

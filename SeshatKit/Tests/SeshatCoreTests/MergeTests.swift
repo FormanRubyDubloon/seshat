@@ -13,15 +13,15 @@ private func seed(_ database: AppDatabase, _ measure: MergedMeasure, _ rows: [(s
         try db.execute(sql: "INSERT OR IGNORE INTO measures (identifier, name, group_name, kind) VALUES (?, 'x', 'x', 'total')", arguments: [measure.rawValue])
         try db.execute(sql: "INSERT OR IGNORE INTO imports (id, kind, file_path, file_size, started_at, status) VALUES (1, 'export', '', 0, 0, 'finished')")
         for r in rows {
-            try db.execute(sql: "INSERT OR IGNORE INTO sources (name, kind) VALUES (?, ?)", arguments: [r.source, r.kind])
+            try db.execute(sql: "INSERT OR IGNORE INTO devices (name, kind) VALUES (?, ?)", arguments: [r.source, r.kind])
             try db.execute(sql: """
-                INSERT INTO records (measure_id, source_id, start, end, value, import_id)
-                VALUES ((SELECT id FROM measures WHERE identifier = ?), (SELECT id FROM sources WHERE name = ?), ?, ?, ?, 1)
+                INSERT INTO records (measure_id, device_id, start, end, value, import_id)
+                VALUES ((SELECT id FROM measures WHERE identifier = ?), (SELECT id FROM devices WHERE name = ?), ?, ?, ?, 1)
                 """, arguments: [measure.rawValue, r.source, r.start, r.end, r.value])
         }
-        try HealthImporter.refreshMeasureSources(db)
-        // refreshMeasureSources recomputes kinds from devices; keep the test's kinds.
-        for r in rows { try db.execute(sql: "UPDATE sources SET kind = ? WHERE name = ?", arguments: [r.kind, r.source]) }
+        try Devices.refresh(db)
+        // Devices.refresh sorts devices by their hardware, which these records lack; keep the test's kinds.
+        for r in rows { try db.execute(sql: "UPDATE devices SET kind = ? WHERE name = ?", arguments: [r.kind, r.source]) }
         try Merger.mergeAll(db)
     }
 }

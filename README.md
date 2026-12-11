@@ -84,3 +84,11 @@ Chart benchmark: `App/build/Build/Products/Release/Seshat.app/Contents/MacOS/Ses
 - The app watches the chosen folder (file events, and a look every minute for iCloud Drive) and imports each new or changed file. A file that fails stays in the folder, and Import Now tries it again.
 - Checked on two real feed files against a copy of the database: a fully overlapping day added nothing, a later day added only what came after the export, and the same file again added nothing. A file with new heart rate takes a few seconds, mostly rebuilding heart rate's summaries, off the main thread.
 - `SESHAT_DATABASE=<file>` runs the app on another database, and the `realFeedFiles` test (with `SESHAT_REAL_FEED` and `SESHAT_FEED_FILES`) replays feed files against one.
+
+## Second brief, step 1: devices and their kind
+
+- **Tables.** What was a source (one `sourceName`) is now a **device**; what was a device (one `HKDevice` description) is now **hardware**. Records, workouts and correlations point at a device (`device_id`) and keep their hardware (`hardware_id`). A new `sources` table holds what gets a place in the priority order. Migration `v6-devices` renames in place and keeps every id, so nothing is renumbered; it takes about 8 s on the full export.
+- **For now each device is its own source, with the same id**, so the per-measure priority orders, merged rows, summaries and boards (all keyed by `source_id`) mean what they did. Combining devices by type is step 2.
+- **How a device's kind is found** (`SeshatCore/Sources/Devices.swift`). A record written by a watch or phone itself names Apple hardware (`Watch6,2`, `iPhone14,2`) and its `sourceVersion` is that hardware's system version. An app running on a watch or phone (Clock, Blood Oxygen, Strong, Workouts, pliability) names the same hardware but carries its own app version, so it is an app. Names with no Apple hardware are apps. A name whose records point both ways, or that has only feed records (the feed carries no hardware), is Not sorted.
+- **Records without hardware details** belong to their device by name like any other; the kind is decided once per device from the records that have details.
+- `seshat-import devices [--db path]` lists every device with its kind, counts, dates and the reason. `seshat-import merge` now also prints the saved checks.

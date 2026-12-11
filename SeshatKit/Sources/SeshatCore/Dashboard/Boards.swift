@@ -92,7 +92,7 @@ public enum Boards {
     /// Every source with records, most records first, for a board's Sources menu.
     public static func sources(_ db: Database) throws -> [(id: Int64, name: String)] {
         try Row.fetchAll(db, sql: """
-            SELECT s.id, s.name FROM sources s JOIN measure_sources ms ON ms.source_id = s.id
+            SELECT s.id, s.name FROM sources s JOIN devices d ON d.source_id = s.id JOIN measure_devices ms ON ms.device_id = d.id
             GROUP BY s.id ORDER BY sum(ms.record_count) DESC
             """).map { (id: $0["id"] as Int64, name: $0["name"] as String) }
     }

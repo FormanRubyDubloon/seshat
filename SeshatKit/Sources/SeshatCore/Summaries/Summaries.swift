@@ -51,7 +51,7 @@ public enum Summaries {
 
     /// Rebuilds every measure. Called at the end of each import.
     public static func buildAll(_ db: Database) throws {
-        let ids = try Int64.fetchAll(db, sql: "SELECT DISTINCT measure_id FROM measure_sources")
+        let ids = try Int64.fetchAll(db, sql: "SELECT DISTINCT measure_id FROM measure_devices")
         var cache = CalendarCache()
         try db.execute(sql: "DELETE FROM summaries")
         for id in ids { try build(measureID: id, db, cache: &cache, clear: false) }
@@ -80,9 +80,11 @@ public enum Summaries {
 
         // 1. Every source alone, by hour.
         var perSource: [Int64: [Int64: Bucket]] = [:]
-        let cursor = try Row.fetchCursor(db, sql: "SELECT source_id, start, end, value FROM records WHERE measure_id = ?", arguments: [measureID])
+        let sourceOf = try Devices.sourceOf(db)
+        let cursor = try Row.fetchCursor(db, sql: "SELECT device_id, start, end, value FROM records WHERE measure_id = ?", arguments: [measureID])
         while let row = try cursor.next() {
-            let source: Int64 = row[0], start: Int64 = row[1], end: Int64 = row[2]
+            let device: Int64 = row[0], start: Int64 = row[1], end: Int64 = row[2]
+            let source = sourceOf[device] ?? device
             switch kind {
             case .reading:
                 guard let v = row[3] as Double? else { continue }

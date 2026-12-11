@@ -100,10 +100,11 @@ public enum MergeCheck {
             let rows = try Row.fetchAll(db, sql: """
                 SELECT r.id, s.name, COALESCE(p.position, 999) AS position, r.start, r.end, r.value,
                        (SELECT sum(m.value) FROM merged m WHERE m.record_id = r.id) AS counted,
-                       (SELECT count(*) FROM merged m WHERE m.measure_id = r.measure_id AND m.start = ? AND m.source_id = r.source_id) AS daily_used
+                       (SELECT count(*) FROM merged m WHERE m.measure_id = r.measure_id AND m.start = ? AND m.source_id = d.source_id) AS daily_used
                 FROM records r
-                JOIN sources s ON s.id = r.source_id
-                LEFT JOIN priorities p ON p.measure_id = r.measure_id AND p.source_id = r.source_id
+                JOIN devices d ON d.id = r.device_id
+                JOIN sources s ON s.id = d.source_id
+                LEFT JOIN priorities p ON p.measure_id = r.measure_id AND p.source_id = d.source_id
                 WHERE r.measure_id = ? AND r.start < ? AND r.end >= ? AND r.start >= ? - 864000
                 ORDER BY position, r.start
                 """, arguments: [dayStart, measureID, dayEnd, dayStart, dayStart])
@@ -132,7 +133,8 @@ public enum MergeCheck {
             var tried = 0
             while out.count < count && tried < 120 {
                 let n = try Int.fetchOne(db, sql: """
-                    SELECT count(DISTINCT source_id) FROM records WHERE measure_id = ? AND start >= ? AND start < ?
+                    SELECT count(DISTINCT d.source_id) FROM records r JOIN devices d ON d.id = r.device_id
+                    WHERE r.measure_id = ? AND r.start >= ? AND r.start < ?
                     """, arguments: [measureID, day, Merger.dayEnd(day)]) ?? 0
                 if n >= 2, let v = try value(measure, dayStart: day, db) { out.append((Merger.dayKey(day), n, v)) }
                 day = Merger.dayStart(day - 3600)
@@ -171,7 +173,8 @@ public struct CoverageSnapshot: Sendable {
             for _ in 0..<400 {
                 let from = day + 12 * 3600, to = day + 18 * 3600
                 let n = try Int.fetchOne(db, sql: """
-                    SELECT count(DISTINCT source_id) FROM records WHERE measure_id = ? AND start < ? AND end > ?
+                    SELECT count(DISTINCT d.source_id) FROM records r JOIN devices d ON d.id = r.device_id
+                    WHERE r.measure_id = ? AND r.start < ? AND r.end > ?
                     """, arguments: [measureID, to, from]) ?? 0
                 if n >= 2 {
                     let width = Double(to - from)
@@ -183,7 +186,8 @@ public struct CoverageSnapshot: Sendable {
                     for row in order {
                         let source: Int64 = row[0]
                         let spans = try Row.fetchAll(db, sql: """
-                            SELECT start, end FROM records WHERE measure_id = ? AND source_id = ? AND start < ? AND end > ? ORDER BY start
+                            SELECT start, end FROM records WHERE measure_id = ? AND device_id IN (SELECT id FROM devices WHERE source_id = ?)
+                              AND start < ? AND end > ? ORDER BY start
                             """, arguments: [measureID, source, to, from]).map { frac($0[0], $0[1]) }
                         lanes.append(Lane(sourceID: source, name: (row[1] as String).trimmingCharacters(in: .whitespaces), position: row[2], spans: spans))
                     }

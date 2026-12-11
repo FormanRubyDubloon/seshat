@@ -81,8 +81,8 @@ public struct MeasureListItem: Sendable, Identifiable, Hashable {
     public static func all(in database: AppDatabase) throws -> [MeasureListItem] {
         try database.pool.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT m.id, m.identifier, m.name, m.group_name, m.kind, m.unit, sum(ms.record_count) AS n, count(*) AS sources
-                FROM measures m JOIN measure_sources ms ON ms.measure_id = m.id
+                SELECT m.id, m.identifier, m.name, m.group_name, m.kind, m.unit, sum(ms.record_count) AS n, count(DISTINCT d.source_id) AS sources
+                FROM measures m JOIN measure_devices ms ON ms.measure_id = m.id JOIN devices d ON d.id = ms.device_id
                 WHERE m.kind != 'correlation'
                 GROUP BY m.id ORDER BY n DESC
                 """).map { r in
@@ -187,9 +187,9 @@ public enum ChartData {
         }
         if m.kind == .category { return [] }
         let rows = try Row.fetchAll(db, sql: """
-            SELECT start, end, value, source_id FROM records
-            WHERE measure_id = ? AND start >= ? AND start < ? AND typeof(value) IN ('real', 'integer') \(sourceID == 0 ? "" : "AND source_id = \(sourceID)")
-            ORDER BY start
+            SELECT r.start, r.end, r.value, d.source_id FROM records r JOIN devices d ON d.id = r.device_id
+            WHERE r.measure_id = ? AND r.start >= ? AND r.start < ? AND typeof(r.value) IN ('real', 'integer') \(sourceID == 0 ? "" : "AND d.source_id = \(sourceID)")
+            ORDER BY r.start
             """, arguments: [m.id, a - 3600, b + 3600])
         if sourceID != 0 { return rows.map { point($0[0], $0[1], $0[2], $0[3]) } }
         // Main line: within each hour, only the source the hour's summary used.
@@ -264,7 +264,8 @@ public struct MeasureStats: Sendable {
                 SELECT bucket, top_source FROM summaries WHERE measure_id = ? AND source_id = 0 AND size = 'hour' ORDER BY bucket DESC LIMIT 1
                 """, arguments: [m.id]),
                   let r = try Row.fetchOne(db, sql: """
-                SELECT start, value FROM records WHERE measure_id = ? AND source_id = ? AND typeof(value) IN ('real','integer')
+                SELECT start, value FROM records WHERE measure_id = ? AND device_id IN (SELECT id FROM devices WHERE source_id = ?)
+                  AND typeof(value) IN ('real','integer')
                 ORDER BY start DESC LIMIT 1
                 """, arguments: [m.id, top["top_source"] as Int64]) {
             s.latest = (r["value"], Date(timeIntervalSince1970: TimeInterval(r["start"] as Int64)), top["top_source"])

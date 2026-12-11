@@ -100,10 +100,10 @@ public enum Merger {
     @discardableResult
     static func ensurePriorities(measureID: Int64, _ db: Database) throws -> [PriorityRow] {
         let rows = try Row.fetchAll(db, sql: """
-            SELECT s.id, s.name, s.kind, ms.record_count, ms.first, ms.last, p.position, p.used
-            FROM measure_sources ms
-            JOIN sources s ON s.id = ms.source_id
-            LEFT JOIN priorities p ON p.measure_id = ms.measure_id AND p.source_id = ms.source_id
+            SELECT coalesce(d.source_id, d.id) AS id, d.name, d.kind, ms.record_count, ms.first, ms.last, p.position, p.used
+            FROM measure_devices ms
+            JOIN devices d ON d.id = ms.device_id
+            LEFT JOIN priorities p ON p.measure_id = ms.measure_id AND p.source_id = coalesce(d.source_id, d.id)
             WHERE ms.measure_id = ?
             """, arguments: [measureID])
         func date(_ v: Int64?) -> Date? { v.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
@@ -194,7 +194,8 @@ public enum Merger {
         for (rank, source) in sources.enumerated() {
             let records = try Row.fetchAll(db, sql: """
                 SELECT id, start, end, value FROM records
-                WHERE measure_id = ? AND source_id = ? AND typeof(value) IN ('real', 'integer')
+                WHERE measure_id = ? AND device_id IN (SELECT id FROM devices WHERE source_id = ?)
+                  AND typeof(value) IN ('real', 'integer')
                 ORDER BY start
                 """, arguments: [measureID, source]).map { (id: $0[0] as Int64, start: $0[1] as Int64, end: $0[2] as Int64, value: $0[3] as Double) }
             // Claim every free slot this source touches. Higher sources have already claimed theirs.
@@ -235,12 +236,13 @@ public enum Merger {
         let rank = Dictionary(uniqueKeysWithValues: sources.enumerated().map { ($1, $0) })
         // day start -> (rank, source, sum, count)
         var best: [Int64: (rank: Int, source: Int64, sum: Double, count: Int)] = [:]
+        let sourceOf = try Devices.sourceOf(db)
         let cursor = try Row.fetchCursor(db, sql: """
-            SELECT source_id, start, value FROM records WHERE measure_id = ? AND typeof(value) IN ('real', 'integer')
+            SELECT device_id, start, value FROM records WHERE measure_id = ? AND typeof(value) IN ('real', 'integer')
             """, arguments: [measureID])
         while let row = try cursor.next() {
-            let source: Int64 = row[0], start: Int64 = row[1], value: Double = row[2]
-            guard let r = rank[source] else { continue }
+            let device: Int64 = row[0], start: Int64 = row[1], value: Double = row[2]
+            guard let source = sourceOf[device], let r = rank[source] else { continue }
             let day = dayStart(start)
             if let b = best[day] {
                 if r < b.rank { best[day] = (r, source, value, 1) } else if r == b.rank { best[day] = (r, source, b.sum + value, b.count + 1) }

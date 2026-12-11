@@ -30,6 +30,18 @@ if input == "merge" {
         for d in try MergeCheck.suggestedDays(m, in: database) {
             print("  \(d.day): \(String(format: "%.1f", d.value)) from \(d.sources) sources")
         }
+        for c in try MergeCheck.days(m, in: database) {
+            print("  check \(c.day): Apple \(c.appleValue), here \(c.appValue.map { String(format: "%.2f", $0) } ?? "-") \(c.isMatch(m) ? "match" : "NO MATCH")")
+        }
+    }
+    exit(0)
+}
+// `seshat-import devices [--db path]`: every device, its kind and the evidence for it.
+if input == "devices" {
+    let f = DateFormatter()
+    f.dateFormat = "yyyy-MM-dd"
+    for d in try Devices.all(in: database) {
+        print("\(d.id)\t\(d.name.trimmingCharacters(in: .whitespaces))\t\(d.kind.title)\t\(d.recordCount)\t\(d.first.map(f.string) ?? "-")\t\(d.last.map(f.string) ?? "-")\t\(d.reason)")
     }
     exit(0)
 }

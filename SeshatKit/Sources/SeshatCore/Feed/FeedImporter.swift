@@ -237,7 +237,7 @@ public enum FeedImporter {
         var counts = Counts()
         var touched = Set<Int64>()
         let insert = try db.makeStatement(sql: """
-            INSERT OR IGNORE INTO records (measure_id, source_id, start, end, value, unit_id, tz_offset, import_id)
+            INSERT OR IGNORE INTO records (measure_id, device_id, start, end, value, unit_id, tz_offset, import_id)
             VALUES (?,?,?,?,?,?,?,?)
             """)
         var sources: [String: Int64] = [:]
@@ -250,17 +250,17 @@ public enum FeedImporter {
             if let days { low = min(low, days.lowerBound); high = max(high, days.upperBound) }
             var held: [String: [(id: Int64, value: DatabaseValue, feed: Bool)]] = [:]
             for row in try Row.fetchAll(db, sql: """
-                SELECT r.id, r.source_id, r.start, r.value, i.kind = 'feed' AS feed
+                SELECT r.id, r.device_id, r.start, r.value, i.kind = 'feed' AS feed
                 FROM records r JOIN imports i ON i.id = r.import_id
                 WHERE r.measure_id = ? AND r.start BETWEEN ? AND ?
                 """, arguments: [measureID, low, high]) {
-                let key = "\(row["source_id"] as Int64)/\(row["start"] as Int64)"
+                let key = "\(row["device_id"] as Int64)/\(row["start"] as Int64)"
                 held[key, default: []].append((row["id"], row["value"], row["feed"]))
             }
 
             var matched = Set<Int64>()
             for r in group {
-                if sources[r.source] == nil { sources[r.source] = try lookup("sources", "name", r.source, db) }
+                if sources[r.source] == nil { sources[r.source] = try lookup("devices", "name", r.source, db) }
                 let source = sources[r.source]!
                 var value: DatabaseValue
                 if let text = r.text {
@@ -309,10 +309,14 @@ public enum FeedImporter {
     static func refresh(_ measures: Set<Int64>, _ db: Database) throws {
         for id in measures {
             try db.execute(sql: """
-                DELETE FROM measure_sources WHERE measure_id = ?;
-                INSERT INTO measure_sources (measure_id, source_id, record_count, first, last)
-                  SELECT measure_id, source_id, count(*), min(start), max(end) FROM records WHERE measure_id = ? GROUP BY source_id;
+                DELETE FROM measure_devices WHERE measure_id = ?;
+                INSERT INTO measure_devices (measure_id, device_id, record_count, first, last)
+                  SELECT measure_id, device_id, count(*), min(start), max(end) FROM records WHERE measure_id = ? GROUP BY device_id;
                 """, arguments: [id, id])
+        }
+        // Device counts and dates, and a kind and source for any device first seen in this file.
+        if !measures.isEmpty { try Devices.refreshAfterFeed(db) }
+        for id in measures {
             let identifier = try String.fetchOne(db, sql: "SELECT identifier FROM measures WHERE id = ?", arguments: [id])
             if let merged = identifier.flatMap(MergedMeasure.init(rawValue:)) { try Merger.merge(merged, db) }
             try Summaries.build(measureID: id, db)
@@ -327,7 +331,7 @@ public enum FeedImporter {
             DELETE FROM records AS r
             WHERE r.import_id IN (SELECT id FROM imports WHERE kind = 'feed') AND r.start < ?
               AND EXISTS (SELECT 1 FROM records o WHERE o.measure_id = r.measure_id AND o.start = r.start
-                          AND o.source_id = r.source_id AND o.import_id = ?);
+                          AND o.device_id = r.device_id AND o.import_id = ?);
             UPDATE records SET import_id = ?
             WHERE import_id IN (SELECT id FROM imports WHERE kind = 'feed') AND start < ?;
             """, arguments: [until, importID, importID, until])

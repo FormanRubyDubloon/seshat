@@ -30,14 +30,14 @@ private let day = Merger.dayStart(key: "2026-12-05")!
     try database.pool.write { db in
         try db.execute(sql: "INSERT INTO measures (identifier, name, group_name, kind) VALUES ('HKQuantityTypeIdentifierHeartRate', 'Heart rate', 'Heart', 'reading')")
         try db.execute(sql: "INSERT INTO imports (id, kind, file_path, file_size, started_at, status) VALUES (1, 'export', '', 0, 0, 'finished')")
-        try db.execute(sql: "INSERT INTO sources (name, kind) VALUES ('Watch', 'watch')")
+        try db.execute(sql: "INSERT INTO devices (name, kind) VALUES ('Watch', 'watch')")
         // Hour 1: three readings averaging 60. Hour 2: one reading of 120.
         for (t, v) in [(day + 3600, 50.0), (day + 3700, 60), (day + 3800, 70), (day + 7200, 120)] {
             try db.execute(sql: """
-                INSERT INTO records (measure_id, source_id, start, end, value, import_id) VALUES (1, 1, ?, ?, ?, 1)
+                INSERT INTO records (measure_id, device_id, start, end, value, import_id) VALUES (1, 1, ?, ?, ?, 1)
                 """, arguments: [t, t, v])
         }
-        try HealthImporter.refreshMeasureSources(db)
+        try Devices.refresh(db)
         try Summaries.buildAll(db)
     }
     let row = try database.pool.read { db in
