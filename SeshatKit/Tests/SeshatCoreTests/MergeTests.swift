@@ -370,3 +370,16 @@ private func seedValues(_ database: AppDatabase, _ measure: MergedMeasure, kind:
     let records = try MergeCheck.records(identifier: MergedMeasure.steps.rawValue, day: Merger.dayKey(day), in: database)
     #expect(Set(records.map(\.device)) == ["Watch A", "Watch B", "Band"])
 }
+
+@Test func aDailyValueIsTheHighestDevicesLatestRevision() throws {
+    let database = try db()
+    try seedValues(database, .restingHeartRate, kind: "reading", [
+        ("Band", "app", day + 8 * 3600, day + 8 * 3600, 59),
+        // The watch revises its estimate: both start together, the later one ends later.
+        ("Watch", "watch", day + 9 * 3600, day + 14 * 3600, 67),
+        ("Watch", "watch", day + 9 * 3600, day + 18 * 3600, 66),
+    ])
+    #expect(try database.pool.read { try MergeCheck.value(.restingHeartRate, dayStart: day, $0) } == 66)
+    let records = try MergeCheck.records(.restingHeartRate, day: Merger.dayKey(day), in: database)
+    #expect(records.filter { $0.counted > 0 }.map(\.value) == [66])
+}

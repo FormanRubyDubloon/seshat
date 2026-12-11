@@ -202,22 +202,20 @@ public enum MergeCheck {
             let rows = try Row.fetchAll(db, sql: """
                 SELECT r.id, s.name, d.name AS device, s.position AS position, d.position AS inner, r.start, r.end, r.value,
                        (SELECT sum(m.value) FROM merged m WHERE m.record_id = r.id) AS counted,
-                       (SELECT count(*) FROM merged m WHERE m.record_id = r.id) AS kept,
-                       (SELECT count(*) FROM merged m WHERE m.measure_id = r.measure_id AND m.start = ? AND m.device_id = r.device_id) AS daily_used
+                       (SELECT count(*) FROM merged m WHERE m.record_id = r.id) AS kept
                 FROM records r
                 JOIN devices d ON d.id = r.device_id
                 JOIN sources s ON s.id = d.source_id
                 WHERE r.measure_id = ? AND r.start < ? AND r.end >= ? AND r.start >= ? - 864000
                 ORDER BY position, inner, r.start
-                """, arguments: [dayStart, measureID, dayEnd, dayStart, dayStart])
+                """, arguments: [measureID, dayEnd, dayStart, dayStart])
             return rows.map { row in
                 let start: Int64 = row["start"], end: Int64 = row["end"]
                 // A stretch's value is its length in minutes; a text reading counts as 1.
                 let value: Double = kind == .stretch ? Double(end - start) / 60 : (Double.fromDatabaseValue(row["value"]) ?? 1)
                 let counted: Double
                 switch kind {
-                case .daily: counted = (row["daily_used"] as Int) > 0 ? value : 0
-                case .readings: counted = (row["kept"] as Int) > 0 ? value : 0
+                case .daily, .readings: counted = (row["kept"] as Int) > 0 ? value : 0
                 case .total, .stretch: counted = row["counted"] ?? 0
                 }
                 return DayRecord(id: row["id"], source: (row["name"] as String).trimmingCharacters(in: .whitespaces),
