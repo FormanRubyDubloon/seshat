@@ -27,16 +27,18 @@ public enum SourceOrder {
     /// Wearables that are not Apple Watches, whose apps come after watches in the starting order.
     static let knownWearables = ["whoop", "oura", "garmin", "fitbit", "polar", "coros", "suunto", "withings", "amazfit", "ultrahuman"]
 
-    /// The starting order's groups: watches, apps from other wearables, phones, other apps, then
-    /// anything not sorted.
+    /// The starting order's groups: watches, phones, apps from other wearables, other apps, then
+    /// anything not sorted. Phones come above wearables' apps because Apple Health ranks its own
+    /// devices above apps: with a band's app above the phones, steps on the developer's export no
+    /// longer matched the Health app (3 of 5 checked days off by up to 22%).
     static func group(kind: String, name: String) -> Int {
         switch kind {
         case DeviceKind.watch.rawValue: return 0
-        case DeviceKind.phone.rawValue: return 2
+        case DeviceKind.phone.rawValue: return 1
         case DeviceKind.unsorted.rawValue: return 4
         default:
             let lower = name.lowercased()
-            return knownWearables.contains(where: { lower.contains($0) }) ? 1 : 3
+            return knownWearables.contains(where: { lower.contains($0) }) ? 2 : 3
         }
     }
 

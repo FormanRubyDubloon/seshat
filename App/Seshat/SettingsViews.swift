@@ -68,7 +68,7 @@ struct PrioritiesView: View {
                     Spacer()
                     MeasurePicker()
                     Button("Use Apple Health's Order") { change { try SourceOrder.resetOrder(in: $0) } }
-                        .help("Watches first, then apps from other wearables, then phones, then other apps")
+                        .help("Watches first, then phones, then apps from other wearables, then other apps")
                 }
                 Text(explanation).font(Theme.body).fixedSize(horizontal: false, vertical: true)
 

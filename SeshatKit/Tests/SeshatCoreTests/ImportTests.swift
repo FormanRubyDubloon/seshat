@@ -175,7 +175,7 @@ private func tempDatabase() throws -> AppDatabase {
         // Every device has a source: one for the watch, one for the phone, and one for each app.
         #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM devices WHERE source_id IS NULL") == 0)
         #expect(try String.fetchAll(db, sql: "SELECT name FROM sources ORDER BY position") ==
-                ["Apple Watch", "Withings", "WHOOP", "iPhone", "Clock", "Blood Oxygen"])
+                ["Apple Watch", "iPhone", "Withings", "WHOOP", "Clock", "Blood Oxygen"])
         #expect(try Int.fetchOne(db, sql: "SELECT record_count FROM devices WHERE name = 'Buck'") == 2)
     }
 }

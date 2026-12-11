@@ -118,7 +118,7 @@ private let day = Merger.dayStart(key: "2026-12-05")!
         ("Diary", "app", day + 3600, day + 3600, 1),
     ])
     let order = try SourceOrder.order(in: database)
-    // Watches, then apps from other wearables (none by name here), phones, then other apps; most recent first.
+    // Watches, then phones, apps from other wearables (none by name here), then other apps; most recent first.
     #expect(order.map(\.name) == ["Apple Watch", "iPhone", "Band", "Diary"])
     #expect(order[1].deviceCount == 2 && !order[1].isApp)
     let flat = try database.pool.read { db in try SourceOrder.flatOrder(db) }
@@ -173,7 +173,7 @@ private let day = Merger.dayStart(key: "2026-12-05")!
         try SourceOrder.moveFromPrototype(db)
     }
     let order = try SourceOrder.order(in: database)
-    // WHOOP stays below the phones, as in the steps order, though a band's app would otherwise come above them.
+    // The steps order is kept; the diary, not in it, comes after.
     #expect(order.map(\.name) == ["Apple Watch", "iPhone", "WHOOP", "Diary"])
     let whoop = try Devices.all(in: database).first { $0.name == "WHOOP" }!
     #expect(whoop.used == false)
