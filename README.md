@@ -137,3 +137,4 @@ Chart benchmark: `App/build/Build/Products/Release/Seshat.app/Contents/MacOS/Ses
 - **The status line (EXPL-01A)** no longer mentions "first source only".
 - **The chart's hover card** gives the time on a line of its own (a record's time, or the hour a point covers), so it is never cut short.
 - `Seshat --step6-shots <folder>` pictures the check screen and a chart with each watch on its own line and the hover card.
+- **Older days and a travel day (pass criteria, section 3):** steps on a day from the oldest phone, on the day that phone was replaced, and just after WHOOP started all match Apple Health. The day checked in another time zone (Bogotá, six hours behind) matches too: the Health app on the phone, now back in the UK, shows that day by the phone's current time zone, as this app does by the Mac's. It would differ if the phone were read in another zone; the brief records it rather than passing or failing it.
