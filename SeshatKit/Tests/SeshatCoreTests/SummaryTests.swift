@@ -17,7 +17,10 @@ private let day = Merger.dayStart(key: "2026-12-05")!
     let tenYears = ChartData.resolution(span: 3650 * dayLength, maxPoints: 1500, grouping: .day)
     #expect(tenYears == .summary(.week))
     // A week grouping over 7 days would leave 1 point, so it refines to hours.
-    #expect(ChartData.resolution(span: 7 * dayLength, maxPoints: 1500, grouping: .week) == .summary(.hour))
+    #expect(ChartData.resolution(span: 7 * dayLength, maxPoints: 1500, grouping: .week) == .summary(.day))
+    // The grouping is kept when it fits, however few points that gives.
+    #expect(ChartData.resolution(span: 90 * dayLength, maxPoints: 1500, grouping: .month) == .summary(.month))
+    #expect(ChartData.resolution(span: 365 * dayLength, maxPoints: 1500, grouping: .month) == .summary(.month))
     // Under a day in view: raw records.
     #expect(ChartData.resolution(span: 6 * hour, maxPoints: 1500, grouping: .day) == .raw)
 }

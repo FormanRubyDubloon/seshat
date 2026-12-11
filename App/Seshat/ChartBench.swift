@@ -286,6 +286,15 @@ enum DashboardShots {
                 model.currentChart?.reduceMotion = true
                 model.currentChart?.show(.quarter)
                 await shot("measure-\(id)")
+                if id == "StepCount", let c = model.currentChart {
+                    c.grouping = .month
+                    await shot("steps-90d-month")
+                    c.show(.year)
+                    c.grouping = .week
+                    await shot("steps-1y-week")
+                    c.show(.week)
+                    await shot("steps-7d-after-week")
+                }
             }
             DashboardScreen.withoutScrolling = true
             model.sidebar = .dashboard

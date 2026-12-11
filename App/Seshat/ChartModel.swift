@@ -151,6 +151,11 @@ final class ChartModel {
         } else {
             target = extent
         }
+        // A grouping too long for the new range steps down to the longest that fits.
+        let span = target.upperBound.timeIntervalSince(target.lowerBound)
+        if !ChartData.fits(grouping, span: span) {
+            grouping = [SummarySize.month, .week, .day].first { ChartData.fits($0, span: span) } ?? .day
+        }
         animate(to: target)
     }
 

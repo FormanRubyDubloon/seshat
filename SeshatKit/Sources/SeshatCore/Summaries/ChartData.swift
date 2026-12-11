@@ -124,19 +124,20 @@ public enum ChartResolution: Sendable, Hashable, CustomStringConvertible {
 }
 
 public enum ChartData {
-    /// The finest resolution that keeps a line at no more than `maxPoints` points across `span` seconds,
-    /// starting from the user's grouping and only going finer than it when it would leave the line too
-    /// sparse. Raw records are read only when even hours would be too coarse.
+    /// The user's grouping, as long as it fits: coarser only when it would put more than `maxPoints`
+    /// on screen, and finer only when the view is too short to hold two of it (zoomed in to a few days
+    /// with Month chosen, say). Raw records are read only when even hours would be too coarse.
     public static func resolution(span: Double, maxPoints: Double, grouping: SummarySize) -> ChartResolution {
         let sizes = SummarySize.allCases  // finest first
         var size = grouping
-        // Coarser if the grouping would put more than maxPoints on screen.
         while span / size.seconds > maxPoints, let next = sizes.first(where: { $0 > size }) { size = next }
-        // Finer if the grouping leaves fewer than about 24 points in view.
-        while span / size.seconds < 24, let finer = sizes.last(where: { $0 < size }) { size = finer }
+        while !fits(size, span: span), let finer = sizes.last(where: { $0 < size }) { size = finer }
         if size == .hour && span / 3600 < 24 { return .raw }
         return .summary(size)
     }
+
+    /// Whether a view `span` seconds wide holds at least two points of a grouping.
+    public static func fits(_ size: SummarySize, span: Double) -> Bool { span / size.seconds >= 2 }
 
     /// The first and last moments with data in a measure's main line.
     public static func extent(measureID: Int64, in db: Database) throws -> (Date, Date)? {

@@ -106,12 +106,12 @@ struct MeasureScreen: View {
             Text(m.summaryLine).font(Theme.body).foregroundStyle(Theme.textSecondary)
             Spacer()
             Picker("Grouping", selection: $chart.grouping) {
-                Text("Day").tag(SummarySize.day)
-                Text("Week").tag(SummarySize.week)
-                Text("Month").tag(SummarySize.month)
+                ForEach([(SummarySize.day, "Day"), (.week, "Week"), (.month, "Month")], id: \.0) { size, name in
+                    Text(name).tag(size).selectionDisabled(!ChartData.fits(size, span: chart.span))
+                }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
-            .help("The size of each point. Zooming in further shows hours, then single records.")
+            .help("How much time each column or point covers. A grouping needs room for at least two in view. Zooming in further shows hours, then single records.")
             Picker("Range", selection: Binding(get: { chart.range }, set: { if let r = $0 { chart.show(r) } })) {
                 ForEach(ChartRange.allCases) { Text($0.rawValue).tag(ChartRange?.some($0)) }
             }
