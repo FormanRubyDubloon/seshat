@@ -106,7 +106,7 @@ struct MeasureScreen: View {
             Text(m.summaryLine).font(Theme.body).foregroundStyle(Theme.textSecondary)
             Spacer()
             Picker("Grouping", selection: $chart.grouping) {
-                ForEach([(SummarySize.day, "Day"), (.week, "Week"), (.month, "Month")], id: \.0) { size, name in
+                ForEach([(SummarySize.hour, "Hour"), (.day, "Day"), (.week, "Week"), (.month, "Month")], id: \.0) { size, name in
                     Text(name).tag(size).selectionDisabled(!ChartData.fits(size, span: chart.span))
                 }
             }

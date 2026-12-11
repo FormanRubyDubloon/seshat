@@ -218,7 +218,7 @@ final class ChartModel {
                 let events = try ChartEvent.workouts(from: from, to: to, in: db)
                 return (main, lines, over, events)
             }
-            let gap: TimeInterval = switch res { case .raw: 3 * 3600; case .summary(let s): s.seconds * 3.5 }
+            let gap = Self.solidGap(res)
             self.main = Self.segmented(main, gap: gap, base: 0)
             self.sourceLines = lines.enumerated().map { i, l in
                 SourceLine(id: l.0, name: sourceName(l.0), color: Self.palette[i % Self.palette.count],
@@ -232,6 +232,48 @@ final class ChartModel {
         } catch {
             main = []
         }
+    }
+
+    /// The longest gap a solid line crosses: neighbouring points only. Single records allow an hour.
+    static func solidGap(_ res: ChartResolution) -> TimeInterval {
+        switch res { case .raw: 3600; case .summary(let s): s.seconds * 1.5 }
+    }
+
+    /// The longest gap a dotted "no readings" line crosses. Longer gaps, such as a missing day at
+    /// hourly detail, stay as breaks. Values are never filled in: the dotted line only joins real readings.
+    var bridgeGap: TimeInterval {
+        switch resolution {
+        case .raw: 24 * 3600
+        case .summary(let s):
+            switch s {
+            case .hour: 24 * 3600
+            case .day: 4 * 86400
+            case .week: 4 * 7 * 86400
+            case .month: 95 * 86400
+            }
+        }
+    }
+
+    /// Pairs of real readings either side of a gap short enough to bridge, each pair its own series.
+    static func bridges(_ pts: [ChartPoint], limit: TimeInterval, base: Int) -> [ChartPoint] {
+        var out: [ChartPoint] = []
+        guard pts.count > 1 else { return out }
+        var n = base
+        for i in 1..<pts.count where pts[i].series != pts[i - 1].series
+            && pts[i].date.timeIntervalSince(pts[i - 1].date) <= limit {
+            var a = pts[i - 1], b = pts[i]
+            a.series = n; b.series = n
+            out.append(a); out.append(b)
+            n += 1
+        }
+        return out
+    }
+
+    /// Readings with no neighbour close enough for a solid line, which would otherwise not show.
+    static func singles(_ pts: [ChartPoint]) -> [ChartPoint] {
+        pts.indices.filter { i in
+            (i == 0 || pts[i - 1].series != pts[i].series) && (i == pts.count - 1 || pts[i + 1].series != pts[i].series)
+        }.map { pts[$0] }
     }
 
     /// Numbers each stretch of points between long gaps, starting at `base`, so every line and

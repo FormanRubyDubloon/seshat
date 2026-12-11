@@ -90,15 +90,20 @@ struct MeasureChartView: View {
                     }
                 }
             }
+            if form != .columns || !chart.sourceLines.isEmpty {
+                gapMarks(form == .columns ? [] : chart.visibleMain, color: Theme.chartFirst, base: 700_000_000)
+            }
             ForEach(chart.visibleLines) { line in
                 LinePlot(line.points, x: .value("Date", \.date), y: .value(line.name, \.value), series: .value("Stretch", \.series))
                     .foregroundStyle(line.color)
                     .lineStyle(StrokeStyle(lineWidth: Theme.chartLineWidth, lineCap: .round, lineJoin: .round))
+                gapMarks(line.points, color: line.color, base: 800_000_000 + Int(line.id) * 100_000)
             }
             if chart.overlay != nil {
                 LinePlot(chart.visibleOverlay, x: .value("Date", \.date), y: .value("Overlay", \.value), series: .value("Stretch", \.series))
                     .foregroundStyle(Theme.chartSecond)
                     .lineStyle(StrokeStyle(lineWidth: Theme.chartLineWidth, lineCap: .round, lineJoin: .round, dash: [6, 5]))
+                gapMarks(chart.visibleOverlay, color: Theme.chartSecond, base: 900_000_000)
             }
             if let p = pointerPoint {
                 RuleMark(x: .value("Pointer", p.0.date))
@@ -167,6 +172,23 @@ struct MeasureChartView: View {
 
     private var form: ChartForm { chart.measure.chartForm }
 
+    /// Where a line has no readings: a faint dotted line between the readings either side of a
+    /// short gap, and a dot for a reading with no neighbour near enough to join.
+    @ChartContentBuilder
+    private func gapMarks(_ pts: [ChartPoint], color: Color, base: Int) -> some ChartContent {
+        LinePlot(ChartModel.bridges(pts, limit: chart.bridgeGap, base: base),
+                 x: .value("Date", \.date), y: .value("No readings", \.value), series: .value("Stretch", \.series))
+            .foregroundStyle(color.opacity(0.5))
+            .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [0.5, 4.5]))
+        if form != .dots {
+            ForEach(ChartModel.singles(pts), id: \.date) { p in
+                PointMark(x: .value("Date", p.date), y: .value("Reading", p.value))
+                    .foregroundStyle(color)
+                    .symbolSize(18)
+            }
+        }
+    }
+
     /// A column's width in time: the summary size on show, or for single records a few points' worth.
     private var barWidth: TimeInterval {
         let pointsWide = max(plotRect.width, 200)
@@ -179,7 +201,7 @@ struct MeasureChartView: View {
     private var barWidthPoints: CGFloat { CGFloat(barWidth / max(chart.span, 1)) * max(plotRect.width, 200) }
 
     private var showsEnvelope: Bool {
-        guard !chart.measure.adds, chart.sourceLines.isEmpty, case .summary = chart.resolution else { return false }
+        guard !chart.measure.adds, form != .dots, chart.sourceLines.isEmpty, case .summary = chart.resolution else { return false }
         return true
     }
 
@@ -265,6 +287,15 @@ struct MeasureChartView: View {
                     legendSwatch(Theme.chartFirst.opacity(0.3), "Usual Range")
                 }
                 if showsEnvelope { legendSwatch(Theme.textSecondary.opacity(0.3), "Highs and Lows") }
+                if form != .columns, !ChartModel.bridges(chart.visibleMain, limit: chart.bridgeGap, base: 0).isEmpty {
+                    HStack(spacing: 6) {
+                        Path { p in p.move(to: CGPoint(x: 1, y: 1)); p.addLine(to: CGPoint(x: 16, y: 1)) }
+                            .stroke(Theme.chartFirst.opacity(0.6), style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [0.5, 4]))
+                            .frame(width: 16, height: 2)
+                        Text("No readings")
+                    }
+                    .help("A dotted line joins the readings either side of a short gap. Nothing is filled in. Longer gaps are left as breaks.")
+                }
             } else {
                 ForEach(chart.sourceLines) { legendDot($0.color, $0.name) }
             }

@@ -286,6 +286,14 @@ enum DashboardShots {
                 model.currentChart?.reduceMotion = true
                 model.currentChart?.show(.quarter)
                 await shot("measure-\(id)")
+                if id == "HeartRate", let c = model.currentChart {
+                    c.show(.week)
+                    c.grouping = .hour
+                    await shot("hr-7d")
+                    c.overlay = model.measures.first { $0.identifier.hasSuffix("RestingHeartRate") }
+                    await shot("hr-7d-overlay")
+                    c.overlay = nil
+                }
                 if id == "StepCount", let c = model.currentChart {
                     c.grouping = .month
                     await shot("steps-90d-month")
