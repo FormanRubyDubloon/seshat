@@ -17,7 +17,7 @@ struct MeasureView: View {
             }
         }
         .navigationTitle(measure.name)
-        .task(id: "\(measure.id)-\(model.mergeVersion)") {
+        .task(id: "\(measure.id)-\(model.version(of: measure.id))-\(model.mergeVersion)") {
             guard let db = model.database else { return }
             if let chart, chart.measure.id == measure.id {
                 chart.reloadSources()

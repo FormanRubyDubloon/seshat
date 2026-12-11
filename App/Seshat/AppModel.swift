@@ -83,6 +83,16 @@ final class AppModel {
     var mergeMeasure: MergedMeasure = .steps
     /// Bumped whenever a merge finishes, so screens reload.
     var mergeVersion = 0 { didSet { loadMeasures() } }
+    /// Bumped for one metric when the background re-merge has written its new figures, so its
+    /// charts and tiles read them; until then they keep showing the old ones.
+    private(set) var measureVersions: [Int64: Int] = [:]
+    /// How far the background re-merge has got, while one is running.
+    private(set) var remergeProgress: Remerger.Progress?
+    /// Set while a background re-merge is waiting to start or running.
+    private(set) var remerging = false
+    @ObservationIgnored private var remerger: Remerger?
+
+    func version(of measureID: Int64) -> Int { measureVersions[measureID] ?? 0 }
 
     /// Every measure with data, most records first.
     var measures: [MeasureListItem] = []
@@ -116,6 +126,17 @@ final class AppModel {
         do {
             let db = try AppDatabase(url: try AppDatabase.defaultURL())
             database = db
+            let remerger = Remerger(database: db)
+            remerger.onMerged = { [weak self] id, progress in
+                DispatchQueue.main.async { MainActor.assumeIsolated {
+                    self?.measureVersions[id, default: 0] += 1
+                    self?.remergeProgress = progress
+                } }
+            }
+            remerger.onFinished = { [weak self] seconds, error in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.remergeFinished(seconds: seconds, error: error) } }
+            }
+            self.remerger = remerger
             interrupted = try HealthImporter.interruptedImport(in: db)
             summary = try ImportSummary.load(db)
             measures = (try? MeasureListItem.all(in: db)) ?? []
@@ -131,7 +152,7 @@ final class AppModel {
         } catch {
             startupError = error.localizedDescription
         }
-        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self); FormShots.startIfAsked(self) }
+        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self); FormShots.startIfAsked(self); RemergeBench.startIfAsked(self) }
         // For testing: `Seshat --import <path>` starts an import straight away.
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--import"), i + 1 < args.count, interrupted == nil {
@@ -150,6 +171,25 @@ final class AppModel {
     }
 
     var hasData: Bool { summary != nil && phase != .running }
+
+    // MARK: Re-merging
+
+    /// Re-merges every metric in the background, dashboard metrics first. Called after a change
+    /// to the sources' order and after an import. A run already going starts again.
+    func remerge() {
+        guard let remerger else { return }
+        remerging = true
+        remergeProgress = Remerger.Progress(done: 0, total: remergeProgress?.total ?? 0)
+        remerger.request()
+    }
+
+    private func remergeFinished(seconds: Double, error: Error?) {
+        remerging = false
+        remergeProgress = nil
+        if let error { NSLog("Seshat re-merge: \(error)") }
+        RemergeBench.finished(seconds: seconds)
+        mergeVersion += 1
+    }
 
     func loadMeasures() {
         measures = database.flatMap { try? MeasureListItem.all(in: $0) } ?? []
@@ -200,6 +240,7 @@ final class AppModel {
     private func start(url: URL, resuming: Int64?) {
         guard let database else { return }
         let importer = HealthImporter(database: database)
+        importer.mergesAtEnd = false   // merged in the background once the import is done
         self.importer = importer
         snapshot = importer.progress.snapshot
         phase = .running
@@ -239,6 +280,7 @@ final class AppModel {
         timer = nil
         if let importer { snapshot = importer.progress.snapshot }
         importer = nil
+        if failure == nil && !cancelled { remerge() }
         mergeVersion += 1
         summary = database.flatMap { try? ImportSummary.load($0) }
         if summary != nil, let database {

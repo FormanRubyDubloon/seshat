@@ -204,7 +204,7 @@ struct ImportRunView: View {
         case .workoutsAndRoutes where s.stages[.workoutsAndRoutes] != .waiting:
             return "\(s.workoutsRead.formatted()) workouts, \(s.routesDone.formatted()) of \(s.routesTotal.formatted()) routes"
         case .merging where s.stages[.merging] == .done:
-            return "Steps and resting heart rate, by source priority"
+            return "Every metric, by the order in Sources and priorities, goes on in the background, dashboard metrics first"
         default:
             return nil
         }

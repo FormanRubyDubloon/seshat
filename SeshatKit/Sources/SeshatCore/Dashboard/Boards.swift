@@ -60,7 +60,7 @@ public enum Boards {
         var ids: [String: Int64] = [:]
         for r in try Row.fetchAll(db, sql: """
             SELECT m.identifier, m.id FROM measures m
-            WHERE EXISTS (SELECT 1 FROM summaries s WHERE s.measure_id = m.id AND s.source_id = 0 AND s.size = 'month')
+            WHERE m.id IN (SELECT measure_id FROM measure_devices)
             """) { ids[r[0]] = r[1] }
         if try Int.fetchOne(db, sql: "SELECT count(*) FROM workouts") ?? 0 > 0 { ids["workouts"] = Tile.workoutsID }
         guard !ids.isEmpty else { return }

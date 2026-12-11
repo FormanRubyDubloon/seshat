@@ -110,7 +110,7 @@ struct MeasureTile: View {
         }
         .tile()
         .contentShape(Rectangle())
-        .task(id: "\(measure.id)-\(range.rawValue)-\(model.mergeVersion)") { await load() }
+        .task(id: "\(measure.id)-\(range.rawValue)-\(model.version(of: measure.id))-\(model.mergeVersion)") { await load() }
     }
 
     private var unitLine: String {

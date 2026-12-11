@@ -50,6 +50,9 @@ public struct SkippedItem: Codable, Sendable, Hashable {
 public final class HealthImporter: @unchecked Sendable {
     public let database: AppDatabase
     public let progress: ImportProgress
+    /// Whether the import ends by merging every metric and building chart summaries. The app turns
+    /// this off and runs `Remerger` in the background once the import is done.
+    public var mergesAtEnd = true
 
     public init(database: AppDatabase, progress: ImportProgress = ImportProgress()) {
         self.database = database
@@ -273,12 +276,12 @@ public final class HealthImporter: @unchecked Sendable {
         try database.pool.write { db in
             try FeedImporter.handOver(toExport: importID, db)
             try Devices.refresh(db)
-            try Merger.mergeAll(db)
+            if mergesAtEnd { try Merger.mergeAll(db) }
         }
         progress.setStage(.merging, .done)
 
         progress.setStage(.summaries, .working)
-        try database.pool.write { db in try Summaries.buildAll(db) }
+        if mergesAtEnd { try database.pool.write { db in try Summaries.buildAll(db) } }
         var skipped: [SkippedItem] = []
         if source.hasClinicalCopy {
             skipped.append(SkippedItem(what: "The clinical copy of the export (export_cda.xml), which repeats the same data."))

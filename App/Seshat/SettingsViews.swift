@@ -57,7 +57,6 @@ struct PrioritiesView: View {
     @Environment(AppModel.self) private var model
     @State private var rows: [PriorityRow] = []
     @State private var coverage: CoverageSnapshot?
-    @State private var merging = false
     @State private var error: String?
 
     var body: some View {
@@ -67,7 +66,7 @@ struct PrioritiesView: View {
                     Text("Sources and priorities").font(Theme.screenTitle)
                     Spacer()
                     MeasurePicker()
-                    Button("Use Apple Health's Order") { change { try SourceOrder.resetOrder(in: $0) } }
+                    Button("Use Apple Health's Order") { change { try SourceOrder.resetOrder(remerge: false, in: $0) } }
                         .help("Watches first, then phones, then apps from other wearables, then other apps")
                 }
                 Text(explanation).font(Theme.body).fixedSize(horizontal: false, vertical: true)
@@ -92,13 +91,12 @@ struct PrioritiesView: View {
                 }
 
                 HStack {
-                    if merging {
-                        ProgressView().controlSize(.small)
-                        Text("Merging every metric…").font(Theme.body)
+                    if model.remerging {
+                        RemergeStatus()
                     } else if let error {
                         Label(error, systemImage: "exclamationmark.triangle").font(Theme.body)
                     } else {
-                        Text("Changing the order re-merges every metric. Charts update when it finishes.").font(Theme.body)
+                        Text("Changing the order re-merges every metric in the background, dashboard metrics first. Each chart updates as soon as its metric is done.").font(Theme.body)
                     }
                     Spacer()
                     Button("Check Against Apple Health") { model.settingsItem = .check }
@@ -140,21 +138,22 @@ struct PrioritiesView: View {
 
     private func change(rows newRows: [PriorityRow]) {
         rows = newRows
-        change { try SourceOrder.setOrder(newRows, in: $0) }
+        change { try SourceOrder.setOrder(newRows, remerge: false, in: $0) }
     }
 
-    /// Runs a re-merge in the background, then reloads every screen that reads the merge.
+    /// Saves the change off the main thread, then re-merges every metric in the background.
     private func change(_ body: @escaping @Sendable (AppDatabase) throws -> Void) {
         guard let db = model.database else { return }
-        merging = true
         error = nil
         Task {
             let failure = await Task.detached { () -> String? in
                 do { try body(db); return nil } catch { return error.localizedDescription }
             }.value
-            merging = false
             error = failure
-            model.mergeVersion += 1
+            if failure == nil {
+                model.remerge()
+                await load()
+            }
         }
     }
 }
@@ -577,5 +576,27 @@ extension Format {
         let d = Date(timeIntervalSince1970: TimeInterval(start))
         let sameYear = Calendar.current.component(.year, from: d) == Calendar.current.component(.year, from: Date())
         return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year(sameYear ? .omitted : .defaultDigits))
+    }
+}
+
+/// How far the background re-merge has got: shown in the sidebar and on Sources and priorities.
+struct RemergeStatus: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.remerging {
+            let p = model.remergeProgress
+            VStack(alignment: .leading, spacing: 4) {
+                Text(p.map { $0.total > 0 ? "Merging sources: \($0.done) of \($0.total) metrics" : "Merging sources…" } ?? "Merging sources…")
+                    .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                if let p, p.total > 0 {
+                    ProgressView(value: Double(p.done), total: Double(p.total)).controlSize(.small)
+                } else {
+                    ProgressView().progressViewStyle(.linear).controlSize(.small)
+                }
+            }
+            .frame(minWidth: 160, maxWidth: 260, alignment: .leading)
+            .help("Charts keep their old figures until their metric is merged again, then update. Dashboard metrics go first.")
+        }
     }
 }

@@ -110,3 +110,13 @@ Chart benchmark: `App/build/Build/Products/Release/Seshat.app/Contents/MacOS/Ses
 - **Every chart's main line now comes from the merge**; nothing is "highest source each hour" any more.
 - **Check against Apple Health** also offers active energy (kcal), sleep (minutes asleep) and heart rate (the day's average). Differences are worked out from the rounded figures, so none reads "+0".
 - **Timings** on the full database: merging every metric 15 s, then every chart summary 5 s. A full import now takes about 44 s, as it ends by merging every metric. Migration `v8-merge-kinds` re-merges once, about 22 s. The database grows by about 270 MB.
+
+## Second brief, step 4: re-merging in the background
+
+- **`Remerger`** (`SeshatCore/Merge/Remerger.swift`) re-merges every metric on a thread of its own. Each metric's merge and chart summaries are written in one short write, so a chart keeps its old figures until that metric's new ones are in, then changes at once. Metrics on the dashboard's boards go first, then the rest, most records first. A new request while a run is going starts it again from the top once the metric in hand is done.
+- **When it runs**: after a change on Sources and priorities (the order or "Used" is saved at once, the merge follows) and after an import. The app's import no longer merges at the end (`HealthImporter.mergesAtEnd = false`). The command-line import still does, unless given `--background-merge`.
+- **Progress** shows at the foot of the sidebar and on Sources and priorities: "Merging sources: 12 of 89 metrics".
+- **Charts** reload when their own metric is done (`AppModel.measureVersions`), not when the whole run ends.
+- **The app stays usable**: dashboard changes (range, source, tiles, boards) are written off the main thread and shown at once from memory. The longest single write in a re-merge is heart rate, about 5 s, and before this a range switch made during it would have frozen the window that long.
+- **Starting boards** are now made from the metrics that have records, not from chart summaries, so a fresh import's dashboard is there before the background merge, and its metrics are merged first.
+- **Timings** on the full database: whole re-merge about 21 s in the app, with the dashboard's 8 metrics done after 2.7 s. Switching the dashboard's range every second during it, the main thread was never held up longer than 51 ms (`Seshat --bench-remerge <file>`). A full import now takes about 19 s, then about 18 s of background merging. `seshat-import remerge` times each metric; `seshat-import checks` prints the checks without merging.

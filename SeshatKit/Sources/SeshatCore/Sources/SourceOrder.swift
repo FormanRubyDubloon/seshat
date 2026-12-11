@@ -257,18 +257,19 @@ public enum SourceOrder {
 
     // MARK: Changing the order
 
-    /// Saves a new order of sources and their "used" ticks, then re-merges every metric.
-    public static func setOrder(_ rows: [PriorityRow], in database: AppDatabase) throws {
+    /// Saves a new order of sources and their "used" ticks, then re-merges every metric, here or
+    /// (with `remerge: false`) by the caller, as the app does in the background with `Remerger`.
+    public static func setOrder(_ rows: [PriorityRow], remerge: Bool = true, in database: AppDatabase) throws {
         try database.pool.write { db in
             for (i, r) in rows.enumerated() {
                 try db.execute(sql: "UPDATE sources SET position = ?, used = ? WHERE id = ?", arguments: [i, r.used, r.sourceID])
             }
-            try remerge(db)
+            if remerge { try Self.remerge(db) }
         }
     }
 
     /// Back to the starting order: by group, most recent first, every source and device used.
-    public static func resetOrder(in database: AppDatabase) throws {
+    public static func resetOrder(remerge: Bool = true, in database: AppDatabase) throws {
         try database.pool.write { db in
             let boards = try Row.fetchAll(db, sql: "SELECT b.id, d.id AS device FROM boards b JOIN devices d ON d.source_id = b.source_id AND d.position = 0")
             try build(db)
@@ -276,7 +277,7 @@ public enum SourceOrder {
                 try db.execute(sql: "UPDATE boards SET source_id = (SELECT source_id FROM devices WHERE id = ?) WHERE id = ?",
                                arguments: [b["device"] as Int64, b["id"] as Int64])
             }
-            try remerge(db)
+            if remerge { try Self.remerge(db) }
         }
     }
 

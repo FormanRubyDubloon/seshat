@@ -256,3 +256,33 @@ private func seedValues(_ database: AppDatabase, _ measure: MergedMeasure, kind:
     Merger.add((5, 25), to: &list)
     #expect(list.map { [$0.0, $0.1] } == [[0, 30]])
 }
+
+@Test func theBackgroundRemergePutsDashboardMetricsFirstAndMatchesMergingAll() throws {
+    let database = try db()
+    try seed(database, .steps, [
+        ("Watch", "watch", day + 3600, day + 7200, 1000),
+        ("Phone", "phone", day + 5400, day + 9000, 600),
+    ])
+    try seedValues(database, .heartRate, kind: "reading", [("Watch", "watch", day + 3600, day + 3600, 60)])
+    let (steps, heart) = try database.pool.read { db in
+        (try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = 'HKQuantityTypeIdentifierStepCount'")!,
+         try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = 'HKQuantityTypeIdentifierHeartRate'")!)
+    }
+    // Heart rate has no tile, steps has one: steps goes first.
+    try database.pool.write { db in
+        let board = try Boards.addBoard(named: "B", db)
+        try Boards.append(measureID: steps, to: board, db)
+    }
+    #expect(try database.pool.read { try Remerger.queue($0) } == [steps, heart])
+
+    // Change the order without merging, then merge in the background's way.
+    try SourceOrder.setOrder(try SourceOrder.order(in: database).reversed(), remerge: false, in: database)
+    let before = try database.pool.read { try MergeCheck.value(.steps, dayStart: day, $0) }
+    #expect(abs((before ?? 0) - 1300) < 1e-6)  // the old figure, until the re-merge
+    var seen: [Int64] = []
+    try Remerger.run(database, onMerged: { id, _ in seen.append(id) })
+    #expect(seen == [steps, heart])
+    #expect(abs((try database.pool.read { try MergeCheck.value(.steps, dayStart: day, $0) } ?? 0) - 1100) < 1e-6)
+    let summaries = try database.pool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM summaries WHERE measure_id = ? AND source_id = 0", arguments: [steps]) ?? 0 }
+    #expect(summaries > 0)
+}

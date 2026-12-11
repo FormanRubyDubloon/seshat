@@ -249,7 +249,7 @@ struct DashboardTile: View {
         .onHover { hovering = $0 }
         .modifier(TileDrag(dash: dash, tile: tile))
         .help(dash.editing || isWorkouts ? "" : "Open \(title)")
-        .task(id: "\(tile.measureID)-\(range.rawValue)-\(dash.sourceID ?? 0)-\(model.mergeVersion)-\(dash.version)") { await load() }
+        .task(id: "\(tile.measureID)-\(range.rawValue)-\(dash.sourceID ?? 0)-\(model.version(of: tile.measureID))-\(dash.version)") { await load() }
     }
 
     private var editBar: some View {
