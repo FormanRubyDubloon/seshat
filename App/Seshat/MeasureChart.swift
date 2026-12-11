@@ -21,6 +21,10 @@ struct MeasureChartView: View {
     @State private var dragLast: CGFloat?
     @State private var pinchLast: CGFloat?
     @State private var scroll = ScrollMonitor()
+    /// The plot's height, set with the handle under the chart and kept between launches.
+    @AppStorage("measureChartHeight") private var plotHeight: Double = 300
+    @State private var resizeStart: Double?
+    static let plotHeights: ClosedRange<Double> = 200...700
 
     /// The rich style's fill: each point reaching down to the floor of the chart.
     private var richFill: [ChartPoint] {
@@ -36,8 +40,9 @@ struct MeasureChartView: View {
                 .padding(.leading, plotRect.minX)
                 .frame(width: plotRect.maxX > 0 ? plotRect.maxX : nil, alignment: .leading)
             plot
-                .frame(height: 300)
+                .frame(height: min(max(plotHeight, Self.plotHeights.lowerBound), Self.plotHeights.upperBound))
             legend
+            resizeHandle
         }
         .onAppear {
             chart.reduceMotion = reduceMotion
@@ -45,6 +50,32 @@ struct MeasureChartView: View {
         }
         .onDisappear { scroll.remove() }
         .onChange(of: reduceMotion) { chart.reduceMotion = reduceMotion }
+    }
+
+    /// Drag to make the chart taller or shorter; double-click to go back to the usual height.
+    private var resizeHandle: some View {
+        Capsule()
+            .fill(Theme.textSecondary.opacity(0.35))
+            .frame(width: 36, height: 4)
+            .frame(maxWidth: .infinity, minHeight: 12)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
+            }
+            .gesture(DragGesture(minimumDistance: 1)
+                .onChanged { v in
+                    let start = resizeStart ?? plotHeight
+                    resizeStart = start
+                    plotHeight = min(max(start + v.translation.height, Self.plotHeights.lowerBound), Self.plotHeights.upperBound)
+                }
+                .onEnded { _ in resizeStart = nil })
+            .simultaneousGesture(TapGesture(count: 2).onEnded { plotHeight = 300 })
+            .help("Drag to change the chart's height. Double-click for the usual height.")
+            .accessibilityLabel("Chart height")
+            .accessibilityValue("\(Int(plotHeight)) points")
+            .accessibilityAdjustableAction { d in
+                plotHeight = min(max(plotHeight + (d == .increment ? 50 : -50), Self.plotHeights.lowerBound), Self.plotHeights.upperBound)
+            }
     }
 
     // MARK: Plot
