@@ -255,6 +255,9 @@ struct MeasureChartView: View {
     private func callout(_ p: ChartPoint, source: String?) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(Format.pointDate(p.date, chart.resolution)).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+            if let time = Format.pointTime(p.date, chart.resolution) {
+                Text(time).font(Theme.caption).foregroundStyle(Theme.textSecondary).monospacedDigit()
+            }
             Text(Format.value(p.value, chart.measure, chart.resolution)).font(.system(size: 15, weight: .semibold)).monospacedDigit()
             if let source, chart.measure.sourceCount > 1 {
                 Text(source).font(Theme.caption).foregroundStyle(Theme.textSecondary)
@@ -264,6 +267,9 @@ struct MeasureChartView: View {
                     .font(Theme.caption).foregroundStyle(Theme.chartSecond)
             }
         }
+        .lineLimit(1)
+        // The card takes the width of its longest line, so the date and time are never cut off.
+        .fixedSize()
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line))
@@ -464,13 +470,23 @@ extension Format {
 
     static func pointDate(_ d: Date, _ r: ChartResolution) -> String {
         switch r {
-        case .raw: return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
-        case .summary(.hour): return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year().hour())
+        case .raw, .summary(.hour): return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year())
         case .summary(.day): return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year())
         case .summary(.week):
             let start = Merger.calendar.dateInterval(of: .weekOfYear, for: d)?.start ?? d
             return "Week of " + start.formatted(.dateTime.day().month(.abbreviated).year())
         case .summary(.month): return d.formatted(.dateTime.month(.wide).year())
+        }
+    }
+
+    /// The time on the hover card's own line: a record's time, or the hour a point covers.
+    static func pointTime(_ d: Date, _ r: ChartResolution) -> String? {
+        switch r {
+        case .raw: return d.formatted(date: .omitted, time: .shortened)
+        case .summary(.hour):
+            let start = Merger.calendar.dateInterval(of: .hour, for: d)?.start ?? d
+            return start.formatted(date: .omitted, time: .shortened) + " – " + start.addingTimeInterval(3600).formatted(date: .omitted, time: .shortened)
+        default: return nil
         }
     }
 

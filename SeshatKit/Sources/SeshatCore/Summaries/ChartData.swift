@@ -23,7 +23,7 @@ public struct MeasureListItem: Sendable, Identifiable, Hashable {
     public var mergeKind: MergeKind { MergeKind.of(identifier) }
     public var isSleep: Bool { identifier == Summaries.sleepIdentifier }
 
-    /// "merged", "first source only", or nothing when there's only one source.
+    /// "merged" when more than one source recorded it, or nothing. Every metric is merged.
     public var mergeStatus: String? {
         sourceCount > 1 ? "merged" : nil
     }
@@ -149,7 +149,8 @@ public enum ChartData {
         return (Date(timeIntervalSince1970: TimeInterval(a)), Date(timeIntervalSince1970: TimeInterval(b + 3600)))
     }
 
-    /// Points for one line between two moments. `sourceID` 0 is the main line.
+    /// Points for one line between two moments. `sourceID` 0 is the main line; minus a device's id
+    /// is that one device of a combined source.
     public static func points(_ m: MeasureListItem, sourceID: Int64, resolution: ChartResolution,
                               from: Date, to: Date, in db: Database) throws -> [ChartPoint] {
         let a = Int64(from.timeIntervalSince1970), b = Int64(to.timeIntervalSince1970)
@@ -190,9 +191,10 @@ public enum ChartData {
         }
         return try Row.fetchAll(db, sql: """
             SELECT r.start, r.end, r.value, d.source_id FROM records r JOIN devices d ON d.id = r.device_id
-            WHERE r.measure_id = ? AND r.start >= ? AND r.start < ? AND typeof(r.value) IN ('real', 'integer') AND d.source_id = ?
+            WHERE r.measure_id = ? AND r.start >= ? AND r.start < ? AND typeof(r.value) IN ('real', 'integer')
+              AND \(sourceID < 0 ? "d.id = ?" : "d.source_id = ?")
             ORDER BY r.start
-            """, arguments: [m.id, a - 3600, b + 3600, sourceID]).map { point($0[0], $0[1], $0[2], $0[3]) }
+            """, arguments: [m.id, a - 3600, b + 3600, abs(sourceID)]).map { point($0[0], $0[1], $0[2], $0[3]) }
     }
 }
 

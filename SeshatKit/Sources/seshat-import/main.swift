@@ -41,7 +41,7 @@ if input == "merge" {
     }
     for m in MergedMeasure.allCases {
         print(m.title)
-        for d in try MergeCheck.suggestedDays(m, in: database) {
+        for d in try MergeCheck.suggestedDays(identifier: m.rawValue, in: database) {
             print("  \(d.day): \(String(format: "%.1f", d.value)) from \(d.sources) sources")
         }
         for c in try MergeCheck.days(m, in: database) {

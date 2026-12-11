@@ -79,6 +79,13 @@ public enum Summaries {
         // 1. Every source alone, by hour.
         var perSource: [Int64: [Int64: Bucket]] = [:]
         let sourceOf = try Devices.sourceOf(db)
+        // Devices in a combined source also get a line of their own, under minus the device's id,
+        // so the chart can draw one device of a combined source (EXPL-02A).
+        let combined = Set(try Int64.fetchAll(db, sql: """
+            SELECT d.id FROM devices d JOIN measure_devices md ON md.device_id = d.id AND md.measure_id = ?
+            WHERE d.source_id IN (SELECT d2.source_id FROM devices d2 JOIN measure_devices m2 ON m2.device_id = d2.id AND m2.measure_id = ?
+                                  GROUP BY d2.source_id HAVING count(*) > 1)
+            """, arguments: [measureID, measureID]))
         // Devices left out ("Used" off on the device or its source) are left out of every line.
         let used = Set(try SourceOrder.flatOrder(db))
         let cursor = try Row.fetchCursor(db, sql: "SELECT device_id, start, end, value FROM records WHERE measure_id = ?", arguments: [measureID])
@@ -86,24 +93,27 @@ public enum Summaries {
             let device: Int64 = row[0], start: Int64 = row[1], end: Int64 = row[2]
             guard used.contains(device) else { continue }
             let source = sourceOf[device] ?? device
-            switch kind {
-            case .reading:
-                guard let v = row[3] as Double? else { continue }
-                perSource[source, default: [:]][hour(start), default: Bucket()].add(v, weight: 1, source: source)
-            case .total:
-                guard let v = row[3] as Double? else { continue }
-                spread(v, start, end, source) { h, part in perSource[source, default: [:]][h, default: Bucket()].add(part, weight: part, source: source) }
-            case .category:
-                if identifier == sleepIdentifier {
-                    // Hours asleep, put on the hour the stretch ends, so a night counts for the morning it ends.
-                    guard let v = row[3] as String?, asleep.contains(v), end > start else { continue }
-                    let hours = Double(end - start) / 3600
-                    perSource[source, default: [:]][sleepHour(end), default: Bucket()].add(hours, weight: hours, source: source)
-                } else {
-                    perSource[source, default: [:]][hour(start), default: Bucket()].add(1, weight: 1, source: source)
+            let lines = combined.contains(device) ? [source, -device] : [source]
+            for line in lines {
+                switch kind {
+                case .reading:
+                    guard let v = row[3] as Double? else { continue }
+                    perSource[line, default: [:]][hour(start), default: Bucket()].add(v, weight: 1, source: source)
+                case .total:
+                    guard let v = row[3] as Double? else { continue }
+                    spread(v, start, end, source) { h, part in perSource[line, default: [:]][h, default: Bucket()].add(part, weight: part, source: source) }
+                case .category:
+                    if identifier == sleepIdentifier {
+                        // Hours asleep, put on the hour the stretch ends, so a night counts for the morning it ends.
+                        guard let v = row[3] as String?, asleep.contains(v), end > start else { continue }
+                        let hours = Double(end - start) / 3600
+                        perSource[line, default: [:]][sleepHour(end), default: Bucket()].add(hours, weight: hours, source: source)
+                    } else {
+                        perSource[line, default: [:]][hour(start), default: Bucket()].add(1, weight: 1, source: source)
+                    }
+                case .correlation:
+                    continue
                 }
-            case .correlation:
-                continue
             }
         }
 

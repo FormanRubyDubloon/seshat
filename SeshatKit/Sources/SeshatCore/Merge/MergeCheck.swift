@@ -20,10 +20,55 @@ public struct CheckDay: Sendable, Identifiable, Hashable {
     }
     /// Within 1% (running totals, stretches of time, the day's average reading), or within one unit
     /// (a single daily value, which the Health app shows to the whole unit).
-    public func isMatch(_ measure: MergedMeasure) -> Bool {
+    public func isMatch(_ kind: MergeKind) -> Bool {
         guard let rel = relativeDifference, let d = difference else { return false }
-        if measure.kind == .daily { return abs(d) <= 1 }
+        if kind == .daily { return abs(d) <= 1 }
         return rel <= 0.01
+    }
+    public func isMatch(_ measure: MergedMeasure) -> Bool { isMatch(measure.kind) }
+}
+
+/// A metric that can be checked against Apple Health: any merged one (SETT-04).
+public struct CheckMetric: Sendable, Identifiable, Hashable {
+    public var id: Int64
+    public var identifier: String
+    public var name: String
+    public var group: String
+    public var unit: String
+    public var kind: MergeKind { MergeKind.of(identifier) }
+    public var isSleep: Bool { identifier == Summaries.sleepIdentifier }
+
+    /// The figure compared, as the brief's table puts it.
+    public var figure: String {
+        switch kind {
+        case .total: "the day's total"
+        case .stretch: isSleep ? "time asleep, for the night ending that morning" : "the day's total time"
+        case .daily: "the day's value"
+        case .readings: "the day's average"
+        }
+    }
+
+    /// The unit as people say it, in the figures compared.
+    public var displayUnit: String {
+        if kind == .stretch { return "min" }
+        switch unit {
+        case "count/min": return "bpm"
+        case "count": return identifier.contains("StepCount") ? "steps" : identifier.contains("FlightsClimbed") ? "flights" : ""
+        case "kcal/hr·kg": return "MET"
+        case "dBASPL": return "dB"
+        default: return unit
+        }
+    }
+
+    /// Every metric with merged data, by name.
+    public static func all(in database: AppDatabase) throws -> [CheckMetric] {
+        try database.pool.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT id, identifier, name, group_name, coalesce(unit, '') AS unit FROM measures
+                WHERE kind != 'correlation' AND id IN (SELECT DISTINCT measure_id FROM merged)
+                ORDER BY name
+                """).map { CheckMetric(id: $0["id"], identifier: $0["identifier"], name: $0["name"], group: $0["group_name"], unit: $0["unit"]) }
+        }
     }
 }
 
@@ -45,15 +90,26 @@ public enum MergeCheck {
     /// The merged figure for one local day, by the metric's kind: the day's total, the day's value,
     /// the day's average reading, or minutes asleep for the night ending that morning.
     public static func value(_ measure: MergedMeasure, dayStart: Int64, _ db: Database) throws -> Double? {
+        try value(identifier: measure.rawValue, dayStart: dayStart, db)
+    }
+
+    public static func value(identifier: String, dayStart: Int64, _ db: Database) throws -> Double? {
         let dayEnd = Merger.dayEnd(dayStart)
-        guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return nil }
-        switch measure.kind {
+        guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [identifier]) else { return nil }
+        switch MergeKind.of(identifier) {
         case .daily:
             return try Double.fetchOne(db, sql: "SELECT value FROM merged WHERE measure_id = ? AND start = ?", arguments: [measureID, dayStart])
         case .readings:
             return try Double.fetchOne(db, sql: """
                 SELECT avg(value) FROM merged WHERE measure_id = ? AND start >= ? AND start < ? AND category IS NULL
                 """, arguments: [measureID, dayStart, dayEnd])
+        case .stretch where identifier != Summaries.sleepIdentifier:
+            // Minutes inside the day.
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT start, end FROM merged WHERE measure_id = ? AND start < ? AND end > ? AND start >= ? - 864000
+                """, arguments: [measureID, dayEnd, dayStart, dayStart])
+            let seconds = rows.reduce(Int64(0)) { $0 + max(0, min($1[1] as Int64, dayEnd) - max($1[0] as Int64, dayStart)) }
+            return rows.isEmpty ? nil : Double(seconds) / 60
         case .stretch:
             // Minutes asleep in the night ending that morning: pieces ending from 18:00 the day
             // before until 18:00 on the day, as the charts count them.
@@ -97,19 +153,27 @@ public enum MergeCheck {
     }
 
     public static func days(_ measure: MergedMeasure, in database: AppDatabase) throws -> [CheckDay] {
+        try days(identifier: measure.rawValue, in: database)
+    }
+
+    public static func days(identifier: String, in database: AppDatabase) throws -> [CheckDay] {
         try database.pool.read { db in
-            guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return [] }
+            guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [identifier]) else { return [] }
             return try Row.fetchAll(db, sql: "SELECT day, apple_value FROM checks WHERE measure_id = ? ORDER BY day", arguments: [measureID]).map { row in
                 let day: String = row[0]
-                let value = try Merger.dayStart(key: day).flatMap { try Self.value(measure, dayStart: $0, db) }
+                let value = try Merger.dayStart(key: day).flatMap { try Self.value(identifier: identifier, dayStart: $0, db) }
                 return CheckDay(day: day, appValue: value, appleValue: row[1])
             }
         }
     }
 
     public static func setDay(_ measure: MergedMeasure, day: String, appleValue: Double, in database: AppDatabase) throws {
+        try setDay(identifier: measure.rawValue, day: day, appleValue: appleValue, in: database)
+    }
+
+    public static func setDay(identifier: String, day: String, appleValue: Double, in database: AppDatabase) throws {
         try database.pool.write { db in
-            guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return }
+            guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [identifier]) else { return }
             try db.execute(sql: """
                 INSERT INTO checks (measure_id, day, apple_value) VALUES (?,?,?)
                 ON CONFLICT(measure_id, day) DO UPDATE SET apple_value = excluded.apple_value
@@ -117,19 +181,24 @@ public enum MergeCheck {
         }
     }
 
-    public static func removeDay(_ measure: MergedMeasure, day: String, in database: AppDatabase) throws {
+    public static func removeDay(identifier: String, day: String, in database: AppDatabase) throws {
         try database.pool.write { db in
             try db.execute(sql: "DELETE FROM checks WHERE day = ? AND measure_id = (SELECT id FROM measures WHERE identifier = ?)",
-                           arguments: [day, measure.rawValue])
+                           arguments: [day, identifier])
         }
     }
 
     /// Every source's records on a day, with how much of each the merge used.
     public static func records(_ measure: MergedMeasure, day: String, in database: AppDatabase) throws -> [DayRecord] {
+        try records(identifier: measure.rawValue, day: day, in: database)
+    }
+
+    public static func records(identifier: String, day: String, in database: AppDatabase) throws -> [DayRecord] {
         guard let dayStart = Merger.dayStart(key: day) else { return [] }
         let dayEnd = Merger.dayEnd(dayStart)
+        let kind = MergeKind.of(identifier)
         return try database.pool.read { db in
-            guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return [] }
+            guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [identifier]) else { return [] }
             let rows = try Row.fetchAll(db, sql: """
                 SELECT r.id, s.name, d.name AS device, s.position AS position, d.position AS inner, r.start, r.end, r.value,
                        (SELECT sum(m.value) FROM merged m WHERE m.record_id = r.id) AS counted,
@@ -144,9 +213,9 @@ public enum MergeCheck {
             return rows.map { row in
                 let start: Int64 = row["start"], end: Int64 = row["end"]
                 // A stretch's value is its length in minutes; a text reading counts as 1.
-                let value: Double = measure.kind == .stretch ? Double(end - start) / 60 : (Double.fromDatabaseValue(row["value"]) ?? 1)
+                let value: Double = kind == .stretch ? Double(end - start) / 60 : (Double.fromDatabaseValue(row["value"]) ?? 1)
                 let counted: Double
-                switch measure.kind {
+                switch kind {
                 case .daily: counted = (row["daily_used"] as Int) > 0 ? value : 0
                 case .readings: counted = (row["kept"] as Int) > 0 ? value : 0
                 case .total, .stretch: counted = row["counted"] ?? 0
@@ -161,10 +230,10 @@ public enum MergeCheck {
         }
     }
 
-    /// Recent days that are worth checking because more than one source recorded steps on them.
-    public static func suggestedDays(_ measure: MergedMeasure, count: Int = 5, in database: AppDatabase) throws -> [(day: String, sources: Int, value: Double)] {
+    /// Recent days that are worth checking because more than one source recorded the metric on them.
+    public static func suggestedDays(identifier: String, count: Int = 5, in database: AppDatabase) throws -> [(day: String, sources: Int, value: Double)] {
         try database.pool.read { db in
-            guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]),
+            guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [identifier]),
                   let last = try Int64.fetchOne(db, sql: "SELECT max(start) FROM records WHERE measure_id = ?", arguments: [measureID])
             else { return [] }
             var out: [(String, Int, Double)] = []
@@ -175,73 +244,11 @@ public enum MergeCheck {
                     SELECT count(DISTINCT d.source_id) FROM records r JOIN devices d ON d.id = r.device_id
                     WHERE r.measure_id = ? AND r.start >= ? AND r.start < ?
                     """, arguments: [measureID, day, Merger.dayEnd(day)]) ?? 0
-                if n >= 2, let v = try value(measure, dayStart: day, db) { out.append((Merger.dayKey(day), n, v)) }
+                if n >= 2, let v = try value(identifier: identifier, dayStart: day, db) { out.append((Merger.dayKey(day), n, v)) }
                 day = Merger.dayStart(day - 3600)
                 tried += 1
             }
             return out
-        }
-    }
-}
-
-/// What "How one afternoon is merged" draws: each source's records over a window, and the merged result.
-public struct CoverageSnapshot: Sendable {
-    public struct Lane: Sendable, Identifiable {
-        public var id: Int64 { sourceID }
-        public var sourceID: Int64
-        public var name: String
-        public var position: Int
-        public var spans: [ClosedRange<Double>]          // fractions of the window, 0...1
-    }
-    public var start: Date
-    public var end: Date
-    public var lanes: [Lane]
-    /// Merged pieces: span and the position of the source it came from.
-    public var merged: [(span: ClosedRange<Double>, position: Int)]
-
-    /// The afternoon (12:00 to 18:00) of the most recent day on which at least two used sources overlap.
-    public static func load(_ measure: MergedMeasure, in database: AppDatabase) throws -> CoverageSnapshot? {
-        try database.pool.read { db in
-            guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [measure.rawValue]) else { return nil }
-            let order = try Row.fetchAll(db, sql: """
-                SELECT s.id, s.name, s.position FROM sources s
-                WHERE s.used = 1 AND EXISTS (SELECT 1 FROM devices d JOIN measure_devices md ON md.device_id = d.id
-                                             WHERE d.source_id = s.id AND d.used = 1 AND md.measure_id = ?)
-                ORDER BY s.position
-                """, arguments: [measureID])
-            guard order.count >= 2, let last = try Int64.fetchOne(db, sql: "SELECT max(start) FROM records WHERE measure_id = ?", arguments: [measureID]) else { return nil }
-            var day = Merger.dayStart(last)
-            for _ in 0..<400 {
-                let from = day + 12 * 3600, to = day + 18 * 3600
-                let n = try Int.fetchOne(db, sql: """
-                    SELECT count(DISTINCT d.source_id) FROM records r JOIN devices d ON d.id = r.device_id
-                    WHERE r.measure_id = ? AND r.start < ? AND r.end > ?
-                    """, arguments: [measureID, to, from]) ?? 0
-                if n >= 2 {
-                    let width = Double(to - from)
-                    func frac(_ s: Int64, _ e: Int64) -> ClosedRange<Double> {
-                        let a = max(0, Double(s - from) / width), b = min(1, Double(max(e, s + 30) - from) / width)
-                        return a...max(a, b)
-                    }
-                    var lanes: [Lane] = []
-                    for row in order {
-                        let source: Int64 = row[0]
-                        let spans = try Row.fetchAll(db, sql: """
-                            SELECT start, end FROM records WHERE measure_id = ? AND device_id IN (SELECT id FROM devices WHERE source_id = ?)
-                              AND start < ? AND end > ? ORDER BY start
-                            """, arguments: [measureID, source, to, from]).map { frac($0[0], $0[1]) }
-                        lanes.append(Lane(sourceID: source, name: (row[1] as String).trimmingCharacters(in: .whitespaces), position: row[2], spans: spans))
-                    }
-                    let positions = Dictionary(uniqueKeysWithValues: order.map { ($0[0] as Int64, $0[2] as Int) })
-                    let merged = try Row.fetchAll(db, sql: """
-                        SELECT start, end, source_id FROM merged WHERE measure_id = ? AND start < ? AND end > ? ORDER BY start
-                        """, arguments: [measureID, to, from]).map { (span: frac($0[0], $0[1]), position: positions[$0[2] as Int64] ?? 0) }
-                    return CoverageSnapshot(start: Date(timeIntervalSince1970: TimeInterval(from)), end: Date(timeIntervalSince1970: TimeInterval(to)),
-                                            lanes: lanes.filter { !$0.spans.isEmpty }, merged: merged)
-                }
-                day = Merger.dayStart(day - 3600)
-            }
-            return nil
         }
     }
 }

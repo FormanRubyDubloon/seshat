@@ -40,20 +40,6 @@ struct SettingsView: View {
     }
 }
 
-/// The metric picked on the check screen.
-struct MeasurePicker: View {
-    @Environment(AppModel.self) private var model
-    var body: some View {
-        @Bindable var model = model
-        Picker("Metric", selection: $model.mergeMeasure) {
-            ForEach(MergedMeasure.allCases) { Text($0.title).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .fixedSize()
-    }
-}
-
 /// While a re-merge runs, its progress; otherwise what a change does.
 struct RemergeFooter: View {
     @Environment(AppModel.self) private var model
@@ -259,62 +245,71 @@ enum SourceText {
 
 struct MergeCheckView: View {
     @Environment(AppModel.self) private var model
+    @State private var metrics: [CheckMetric] = []
     @State private var days: [CheckDay] = []
     @State private var suggested: [(day: String, sources: Int, value: Double)] = []
     @State private var selected: String?
     @State private var records: [DayRecord] = []
     @State private var adding: String?          // day being added, "" for a free choice
 
+    private var metric: CheckMetric? { metrics.first { $0.identifier == model.checkMetric } }
+
     var body: some View {
-        let measure = model.mergeMeasure
-        let matching = days.filter { $0.isMatch(measure) }.count
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
                     Text("Check against Apple Health").font(Theme.screenTitle)
                     Spacer()
-                    MeasurePicker()
-                    Button("Add a Day") { adding = "" }
+                    CheckMetricPicker(metrics: metrics)
+                    Button("Add a Day") { adding = "" }.disabled(metric == nil)
                 }
                 Text("Type in what the Health app shows for a few days. This app puts its own merged figure beside each one, so a wrong merge shows up straight away.")
                     .font(Theme.body).fixedSize(horizontal: false, vertical: true)
 
-                Grid(horizontalSpacing: Theme.tileGap) {
-                    GridRow {
-                        FigureTile(label: "Days checked", value: "\(days.count)")
-                        FigureTile(label: "Matching", value: "\(matching)", unit: measure.kind == .daily ? "within 1 \(measure.unit)" : "within 1%")
-                        FigureTile(label: "Off", value: "\(days.count - matching)", unit: days.count - matching > 0 ? "to look into" : nil)
+                if let metric {
+                    let matching = days.filter { $0.isMatch(metric.kind) }.count
+                    Text("\(metric.kind.title): compares \(metric.figure), and matches \(metric.kind == .daily ? "within 1 \(metric.displayUnit.isEmpty ? "unit" : metric.displayUnit)" : "within 1%").")
+                        .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    Grid(horizontalSpacing: Theme.tileGap) {
+                        GridRow {
+                            FigureTile(label: "Days checked", value: "\(days.count)")
+                            FigureTile(label: "Matching", value: "\(matching)", unit: metric.kind == .daily ? "within 1 \(metric.displayUnit)" : "within 1%")
+                            FigureTile(label: "Off", value: "\(days.count - matching)", unit: days.count - matching > 0 ? "to look into" : nil)
+                        }
                     }
-                }
 
-                if days.isEmpty {
-                    suggestions
-                } else {
-                    checksTable(measure)
-                    if !suggested.filter({ s in !days.contains { $0.day == s.day } }).isEmpty { suggestions }
-                }
+                    if days.isEmpty {
+                        suggestions(metric)
+                    } else {
+                        checksTable(metric)
+                        if !suggested.filter({ s in !days.contains { $0.day == s.day } }).isEmpty { suggestions(metric) }
+                    }
 
-                if let selected {
-                    DayRecordsView(day: selected, measure: measure, records: records)
+                    if let selected {
+                        DayRecordsView(day: selected, metric: metric, records: records)
+                    }
                 }
             }
             .padding(Theme.screenPadding)
             .frame(maxWidth: 900, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task(id: "\(measure.rawValue)-\(model.mergeVersion)") { await load() }
-        .task(id: "\(selected ?? "")-\(measure.rawValue)-\(model.mergeVersion)") { await loadRecords() }
+        .task(id: model.mergeVersion) { await loadMetrics() }
+        .task(id: "\(model.checkMetric)-\(model.mergeVersion)") { await load() }
+        .task(id: "\(selected ?? "")-\(model.checkMetric)-\(model.mergeVersion)") { await loadRecords() }
         .sheet(item: Binding(get: { adding.map { AddingDay(day: $0) } }, set: { adding = $0?.day })) { a in
-            AddDaySheet(measure: measure, initialDay: a.day) { day, value in
-                save(day: day, value: value)
-                adding = nil
-            } cancel: { adding = nil }
+            if let metric {
+                AddDaySheet(metric: metric, initialDay: a.day) { day, value in
+                    save(day: day, value: value)
+                    adding = nil
+                } cancel: { adding = nil }
+            }
         }
     }
 
     private struct AddingDay: Identifiable { var day: String; var id: String { day } }
 
-    private func checksTable(_ measure: MergedMeasure) -> some View {
+    private func checksTable(_ metric: CheckMetric) -> some View {
         VStack(spacing: 0) {
             HStack {
                 Text("Day").frame(maxWidth: .infinity, alignment: .leading)
@@ -331,10 +326,10 @@ struct MergeCheckView: View {
                 Button { selected = selected == d.day ? nil : d.day } label: {
                     HStack {
                         Text(Format.dayLabel(d.day)).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(d.appValue.map { Format.value($0, measure) } ?? "None").frame(width: 100, alignment: .trailing)
-                        Text(Format.value(d.appleValue, measure)).frame(width: 110, alignment: .trailing)
-                        Text(d.appValue.map { Format.signed(Format.rounded($0, measure) - Format.rounded(d.appleValue, measure), measure) } ?? "–").frame(width: 100, alignment: .trailing)
-                        resultLabel(d, measure).frame(width: 170, alignment: .leading).padding(.leading, 16)
+                        Text(d.appValue.map { Format.value($0, metric) } ?? "None").frame(width: 100, alignment: .trailing)
+                        Text(Format.value(d.appleValue, metric)).frame(width: 110, alignment: .trailing)
+                        Text(d.appValue.map { Format.signed(Format.rounded($0, metric) - Format.rounded(d.appleValue, metric), metric) } ?? "–").frame(width: 100, alignment: .trailing)
+                        resultLabel(d, metric).frame(width: 170, alignment: .leading).padding(.leading, 16)
                     }
                     .monospacedDigit()
                     .font(Theme.body)
@@ -357,23 +352,29 @@ struct MergeCheckView: View {
         .tile()
     }
 
-    @ViewBuilder private func resultLabel(_ d: CheckDay, _ measure: MergedMeasure) -> some View {
+    @ViewBuilder private func resultLabel(_ d: CheckDay, _ metric: CheckMetric) -> some View {
         if d.appValue == nil {
             Label("No data that day", systemImage: "questionmark.circle").foregroundStyle(Theme.textSecondary)
-        } else if d.isMatch(measure) {
+        } else if d.isMatch(metric.kind) {
             Label("Match", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.chartSecond)
+        } else if metric.kind == .daily {
+            Label("Off by \(Format.value(abs(d.difference ?? 0), metric)) \(metric.displayUnit)", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(Theme.warning)
         } else {
             Label("Off by \(Format.percent(d.relativeDifference ?? 0))", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(Theme.warning)
         }
     }
 
-    private var suggestions: some View {
+    private func suggestions(_ metric: CheckMetric) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Days worth checking").font(Theme.sectionTitle)
-            Text("Recent days when more than one source recorded \(model.mergeMeasure.title.lowercased()), so the merge had work to do.")
+            let list = suggested.filter { s in !days.contains { $0.day == s.day } }
+            Text(list.isEmpty
+                 ? "No recent day had \(metric.name.lowercased()) from more than one source."
+                 : "Recent days when more than one source recorded \(metric.name.lowercased()), so the merge had work to do.")
                 .font(Theme.caption).foregroundStyle(Theme.textSecondary)
-            ForEach(suggested.filter { s in !days.contains { $0.day == s.day } }, id: \.day) { s in
+            ForEach(list, id: \.day) { s in
                 HStack {
                     Text(Format.dayLabel(s.day)).frame(width: 160, alignment: .leading)
                     Text("\(s.sources) sources").foregroundStyle(Theme.textSecondary)
@@ -386,11 +387,16 @@ struct MergeCheckView: View {
         .tile()
     }
 
+    private func loadMetrics() async {
+        guard let db = model.database else { return }
+        metrics = await Task.detached { (try? CheckMetric.all(in: db)) ?? [] }.value
+    }
+
     private func load() async {
         guard let db = model.database else { return }
-        let measure = model.mergeMeasure
+        let id = model.checkMetric
         let result = await Task.detached {
-            ((try? MergeCheck.days(measure, in: db)) ?? [], (try? MergeCheck.suggestedDays(measure, in: db)) ?? [])
+            ((try? MergeCheck.days(identifier: id, in: db)) ?? [], (try? MergeCheck.suggestedDays(identifier: id, in: db)) ?? [])
         }.value
         days = result.0
         suggested = result.1
@@ -399,26 +405,46 @@ struct MergeCheckView: View {
 
     private func loadRecords() async {
         guard let db = model.database, let day = selected else { records = []; return }
-        let measure = model.mergeMeasure
-        records = await Task.detached { (try? MergeCheck.records(measure, day: day, in: db)) ?? [] }.value
+        let id = model.checkMetric
+        records = await Task.detached { (try? MergeCheck.records(identifier: id, day: day, in: db)) ?? [] }.value
     }
 
     private func save(day: String, value: Double) {
         guard let db = model.database else { return }
-        try? MergeCheck.setDay(model.mergeMeasure, day: day, appleValue: value, in: db)
+        try? MergeCheck.setDay(identifier: model.checkMetric, day: day, appleValue: value, in: db)
         model.mergeVersion += 1
     }
 
     private func remove(_ day: String) {
         guard let db = model.database else { return }
-        try? MergeCheck.removeDay(model.mergeMeasure, day: day, in: db)
+        try? MergeCheck.removeDay(identifier: model.checkMetric, day: day, in: db)
         model.mergeVersion += 1
+    }
+}
+
+/// Any merged metric, grouped as the Explorer groups them.
+struct CheckMetricPicker: View {
+    @Environment(AppModel.self) private var model
+    var metrics: [CheckMetric]
+
+    var body: some View {
+        @Bindable var model = model
+        let groups = Dictionary(grouping: metrics, by: \.group).sorted { $0.key < $1.key }
+        Picker("Metric", selection: $model.checkMetric) {
+            ForEach(groups, id: \.key) { group, items in
+                Section(group) {
+                    ForEach(items) { Text($0.name).tag($0.identifier) }
+                }
+            }
+        }
+        .pickerStyle(.menu)
+        .fixedSize()
     }
 }
 
 /// Enter what the Health app shows for one day.
 struct AddDaySheet: View {
-    var measure: MergedMeasure
+    var metric: CheckMetric
     var initialDay: String
     var save: (String, Double) -> Void
     var cancel: () -> Void
@@ -427,22 +453,27 @@ struct AddDaySheet: View {
     @State private var text = ""
 
     private var prompt: String {
-        switch measure {
+        switch MergedMeasure(rawValue: metric.identifier) {
         case .steps: "e.g. 12,480"
         case .restingHeartRate: "e.g. 58"
         case .activeEnergy: "e.g. 640"
         case .sleep: "minutes, e.g. 452 for 7 hr 32 min"
         case .heartRate: "e.g. 71"
+        case nil: metric.kind == .stretch ? "minutes" : metric.displayUnit
         }
     }
 
     private var help: String {
-        switch measure {
-        case .steps: "In the Health app, open Steps, choose D, and go to that day. Type the total shown."
-        case .restingHeartRate: "In the Health app, open Resting Heart Rate, choose D, and go to that day. Type the figure shown."
-        case .activeEnergy: "In the Health app, open Active Energy, choose D, and go to that day. Type the total shown, in kilocalories."
-        case .sleep: "In the Health app, open Sleep, choose D, and go to the morning the night ended. Type Time Asleep in minutes."
-        case .heartRate: "In the Health app, open Heart Rate, choose D, go to that day, and tap Show More Heart Rate Data. Type the average shown."
+        let open = "In the Health app, open \(metric.name), choose D, and go to that day."
+        if metric.isSleep { return "In the Health app, open Sleep, choose D, and go to the morning the night ended. Type Time Asleep in minutes." }
+        if metric.identifier == MergedMeasure.heartRate.rawValue {
+            return "In the Health app, open Heart Rate, choose D, go to that day, and tap Show More Heart Rate Data. Type the average shown."
+        }
+        switch metric.kind {
+        case .total: return "\(open) Type the total shown\(metric.displayUnit.isEmpty ? "" : ", in \(metric.displayUnit)")."
+        case .stretch: return "\(open) Type the total time in minutes."
+        case .daily: return "\(open) Type the figure shown."
+        case .readings: return "\(open) Type the day's average. Where the Health app shows a range, tap Show More Data for the average."
         }
     }
 
@@ -475,14 +506,15 @@ struct AddDaySheet: View {
     }
 }
 
-/// Every source's records for a day, and which ones the merge used.
+/// Every source's records for a day, each labelled with its device, and which ones the merge used.
 struct DayRecordsView: View {
     var day: String
-    var measure: MergedMeasure
+    var metric: CheckMetric
     var records: [DayRecord]
 
     var body: some View {
         let groups = Dictionary(grouping: records, by: \.source).sorted { ($0.value.first?.position ?? 0) < ($1.value.first?.position ?? 0) }
+        let adds = metric.kind == .total || metric.kind == .stretch
         VStack(alignment: .leading, spacing: 10) {
             Text("\(Format.dayLabel(day)), by source").font(Theme.sectionTitle)
             if records.isEmpty {
@@ -496,9 +528,13 @@ struct DayRecordsView: View {
                         ForEach(rows) { r in
                             HStack {
                                 Text("\(r.start.formatted(date: .omitted, time: .shortened)) – \(r.end.formatted(date: r.end.timeIntervalSince(r.start) > 86400 ? .abbreviated : .omitted, time: .shortened))")
+                                    .frame(width: 150, alignment: .leading)
+                                Text("\(source.isEmpty ? "Unnamed source" : source) · \(r.device.isEmpty ? "Unnamed device" : r.device)")
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .lineLimit(1)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(Format.value(r.value, measure)).frame(width: 90, alignment: .trailing)
-                                Text(r.counted == 0 ? "not used" : r.counted < r.value - 0.5 ? "\(Format.value(r.counted, measure)) used" : "used")
+                                Text(Format.value(r.value, metric)).frame(width: 90, alignment: .trailing)
+                                Text(r.counted == 0 ? "not used" : adds && r.counted < r.value - 0.5 ? "\(Format.value(r.counted, metric)) used" : "used")
                                     .foregroundStyle(r.counted == 0 ? Theme.textSecondary : Theme.text)
                                     .frame(width: 120, alignment: .trailing)
                             }
@@ -510,10 +546,12 @@ struct DayRecordsView: View {
                 } label: {
                     HStack {
                         Text("\((rows.first?.position ?? 0) + 1). \(source.isEmpty ? "Unnamed source" : source)")
+                        let devices = Set(rows.map(\.device)).count
+                        if devices > 1 { CountBadge(text: "\(devices) devices") }
                         Spacer()
                         Text("\(rows.count) records").foregroundStyle(Theme.textSecondary)
-                        if measure == .steps {
-                            Text("\(Format.value(raw, measure)) recorded, \(Format.value(counted, measure)) used")
+                        if adds {
+                            Text("\(Format.value(raw, metric)) recorded, \(Format.value(counted, metric)) used")
                                 .monospacedDigit().frame(width: 230, alignment: .trailing)
                         } else {
                             Text(counted > 0 ? "used" : "not used").frame(width: 230, alignment: .trailing)
@@ -522,7 +560,7 @@ struct DayRecordsView: View {
                     .font(Theme.body)
                 }
             }
-            if measure == .steps {
+            if metric.kind == .total {
                 Text("Records that start the day before or end the day after count only for the part inside this day.")
                     .font(Theme.caption).foregroundStyle(Theme.textSecondary)
             }
@@ -532,15 +570,26 @@ struct DayRecordsView: View {
 }
 
 extension Format {
-    /// A figure as the table shows it: to the whole unit.
-    static func rounded(_ v: Double, _ m: MergedMeasure) -> Double { v.rounded() }
+    /// Decimal places a figure is shown with: none for large figures, more for small ones
+    /// (weight in kilograms, blood oxygen as a fraction).
+    static func places(_ v: Double, _ m: CheckMetric) -> Int {
+        if m.kind == .daily || m.kind == .stretch { return 0 }
+        let a = abs(v)
+        return a >= 100 ? 0 : a >= 10 ? 1 : 2
+    }
 
-    static func value(_ v: Double, _ m: MergedMeasure) -> String {
-        Int(rounded(v, m)).formatted()
+    /// A figure as the table shows it.
+    static func rounded(_ v: Double, _ m: CheckMetric) -> Double {
+        let f = pow(10, Double(places(v, m)))
+        return (v * f).rounded() / f
+    }
+
+    static func value(_ v: Double, _ m: CheckMetric) -> String {
+        rounded(v, m).formatted(.number.precision(.fractionLength(places(v, m))))
     }
 
     /// A difference between two shown figures, so it never reads "+0".
-    static func signed(_ v: Double, _ m: MergedMeasure) -> String {
+    static func signed(_ v: Double, _ m: CheckMetric) -> String {
         v == 0 ? "0" : (v > 0 ? "+" : "−") + value(abs(v), m)
     }
 

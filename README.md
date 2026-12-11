@@ -129,3 +129,11 @@ Chart benchmark: `App/build/Build/Products/Release/Seshat.app/Contents/MacOS/Ses
 - **"Measure" is "metric"** everywhere in the interface.
 - **The background re-merge runs at user-initiated priority**, and holds off App Nap while it runs. At utility priority, with the window in the background, a 20 s re-merge took over 2 minutes.
 - **Checked on a copy of the full database** with `Seshat --sources-shots <folder>`, which pictures both tabs, then makes one change through each tab's own calls and pictures the steps chart before and after: leaving a device out on Sources (about 20 s to re-merge its 31 metrics) and a source out on Priorities (every metric, 10 to 20 s) each changed the chart, and putting them back restored it.
+
+## Second brief, step 6: checking any metric, and the metric screen's sources
+
+- **Check against Apple Health (SETT-04)** has a picker of every merged metric, grouped as in the Explorer, instead of a switch between a few. What is compared, and what counts as a match, follow the metric's kind: a running total compares the day's total and a stretch of time the day's total time (sleep: time asleep for the night ending that morning), both within 1%; a single daily value compares the day's value, within one unit; readings compare the day's average, within 1%. The help in "Add a Day" follows the kind too. Opening a day lists every record labelled with its source and its device.
+- **Sources for This Metric and the sources popover (EXPL-02A)** list combined sources with their device count, and their devices under them. In the popover a combined source opens to tick single devices; each choice draws a line of its own. Devices of combined sources get their own summaries (`source_id` is minus the device's id), built with the rest; a full re-merge went from about 20 s to about 25 s. The popover's link is "Priorities" and opens the Priorities tab.
+- **The status line (EXPL-01A)** no longer mentions "first source only".
+- **The chart's hover card** gives the time on a line of its own (a record's time, or the hour a point covers), so it is never cut short.
+- `Seshat --step6-shots <folder>` pictures the check screen and a chart with each watch on its own line and the hover card.

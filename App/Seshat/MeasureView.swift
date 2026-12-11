@@ -128,7 +128,6 @@ struct MeasureScreen: View {
     }
 
     private func openPriorities() {
-        if let merged = m.merged { model.mergeMeasure = merged }
         model.settingsItem = .priorities
         model.sidebar = .settings
     }
@@ -278,13 +277,26 @@ struct SourcesTile: View {
                 Divider().gridCellUnsizedAxes(.horizontal)
                 ForEach(chart.sources) { s in
                     GridRow {
-                        Text(s.name.isEmpty ? "Unnamed source" : s.name).fontWeight(.semibold).lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(s.name.isEmpty ? "Unnamed source" : s.name).fontWeight(.semibold).lineLimit(1)
+                            if let devices = chart.devicesOf[s.sourceID] { CountBadge(text: "\(devices.count) devices") }
+                        }
                         Text(provides(s))
                         Text(Format.years(s.first, s.last, exportDate: nil))
                         Text(s.used ? "\(s.position + 1)" : "–").monospacedDigit()
                         Text(shown(s))
                     }
                     .font(Theme.body)
+                    ForEach(Array((chart.devicesOf[s.sourceID] ?? []).enumerated()), id: \.element.id) { i, d in
+                        GridRow {
+                            Text(d.name).lineLimit(1).padding(.leading, 14).foregroundStyle(Theme.textSecondary)
+                            Text("")
+                            Text("")
+                            Text(s.used ? "\(s.position + 1).\(i + 1)" : "–").monospacedDigit().foregroundStyle(Theme.textSecondary)
+                            Text(chart.chosenSources.map { $0.contains(-d.id) ? "Yes" : "No" } ?? "–").foregroundStyle(Theme.textSecondary)
+                        }
+                        .font(Theme.caption)
+                    }
                 }
             }
             Text(footnote).font(Theme.caption).foregroundStyle(Theme.textSecondary).padding(.top, 2)
@@ -323,6 +335,7 @@ struct SourcesTile: View {
 struct SourcePopover: View {
     @Bindable var chart: ChartModel
     var openPriorities: () -> Void
+    @State private var open: Set<Int64> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -335,20 +348,42 @@ struct SourcePopover: View {
             .pickerStyle(.radioGroup).labelsHidden()
             Divider()
             ForEach(chart.sources) { s in
-                Toggle(s.name.isEmpty ? "Unnamed source" : s.name, isOn: Binding(
-                    get: { chart.chosenSources?.contains(s.sourceID) ?? false },
-                    set: { on in
-                        var set = chart.chosenSources ?? []
-                        if on { set.insert(s.sourceID) } else { set.remove(s.sourceID) }
-                        chart.chosenSources = set
-                    }))
-                .disabled(chart.chosenSources == nil)
+                if let devices = chart.devicesOf[s.sourceID] {
+                    DisclosureGroup(isExpanded: Binding(get: { open.contains(s.sourceID) },
+                                                        set: { if $0 { open.insert(s.sourceID) } else { open.remove(s.sourceID) } })) {
+                        ForEach(devices) { d in
+                            toggle(d.name, id: -d.id)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            toggle(name(s), id: s.sourceID)
+                            CountBadge(text: "\(devices.count) devices")
+                        }
+                    }
+                } else {
+                    toggle(name(s), id: s.sourceID)
+                }
             }
-            Text("Choosing sources draws one line for each.").font(Theme.caption).foregroundStyle(Theme.textSecondary)
-            Button("Change the Priority Order", action: openPriorities).buttonStyle(.link)
+            Text("Choosing sources draws one line for each. Open a combined source to draw one of its devices on its own.")
+                .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Priorities", action: openPriorities).buttonStyle(.link)
         }
         .padding(14)
-        .frame(width: 290)
+        .frame(width: 300)
+    }
+
+    private func name(_ s: PriorityRow) -> String { s.name.isEmpty ? "Unnamed source" : s.name }
+
+    private func toggle(_ title: String, id: Int64) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { chart.chosenSources?.contains(id) ?? false },
+            set: { on in
+                var set = chart.chosenSources ?? []
+                if on { set.insert(id) } else { set.remove(id) }
+                chart.chosenSources = set
+            }))
+        .disabled(chart.chosenSources == nil)
     }
 }
 

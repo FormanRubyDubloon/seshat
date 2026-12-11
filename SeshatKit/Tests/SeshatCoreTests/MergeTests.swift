@@ -337,3 +337,36 @@ private func seedValues(_ database: AppDatabase, _ measure: MergedMeasure, kind:
     #expect(try names() == ["Watches", "Band and B"])
     #expect(try Devices.all(in: database).contains { $0.name == "Watch B" })
 }
+
+@Test func eachDeviceOfACombinedSourceHasALineAndAnyMetricCanBeChecked() throws {
+    let database = try db()
+    try seed(database, .steps, [
+        ("Watch A", "watch", day + 3600, day + 7200, 1000),
+        ("Watch B", "watch", day + 5400, day + 9000, 600),
+        ("Band", "app", day + 36000, day + 36600, 50),
+    ])
+    let watches = try SourceOrder.order(in: database)[0].sourceID
+    let id = try database.pool.read { try Int64.fetchOne($0, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [MergedMeasure.steps.rawValue]) }!
+    // Only the combined source opens to its devices.
+    let combined = try SourceOrder.combinedDevices(measureID: id, in: database)
+    #expect(Array(combined.keys) == [watches])
+    #expect(combined[watches]!.map(\.name) == ["Watch B", "Watch A"])
+    try database.pool.write { try Summaries.build(measureID: id, $0) }
+    // Each device's own line holds only its own records; the source's line holds both.
+    func dayTotal(_ line: Int64) throws -> Double {
+        try database.pool.read { try Double.fetchOne($0, sql: "SELECT sum FROM summaries WHERE measure_id = ? AND source_id = ? AND size = 'day'", arguments: [id, line]) } ?? 0
+    }
+    #expect(abs(try dayTotal(watches) - 1600) < 1e-6)
+    #expect(abs(try dayTotal(-combined[watches]![1].id) - 1000) < 1e-6)
+    #expect(abs(try dayTotal(-combined[watches]![0].id) - 600) < 1e-6)
+
+    // The check works by identifier, for any merged metric, with the match rule of its kind.
+    #expect(try CheckMetric.all(in: database).map(\.identifier) == [MergedMeasure.steps.rawValue])
+    try MergeCheck.setDay(identifier: MergedMeasure.steps.rawValue, day: Merger.dayKey(day), appleValue: 1155, in: database)
+    let checked = try MergeCheck.days(identifier: MergedMeasure.steps.rawValue, in: database)
+    #expect(checked.count == 1 && checked[0].isMatch(.total))
+    #expect(!CheckDay(day: "x", appValue: 60, appleValue: 58).isMatch(.daily))
+    #expect(CheckDay(day: "x", appValue: 59, appleValue: 58).isMatch(.daily))
+    let records = try MergeCheck.records(identifier: MergedMeasure.steps.rawValue, day: Merger.dayKey(day), in: database)
+    #expect(Set(records.map(\.device)) == ["Watch A", "Watch B", "Band"])
+}

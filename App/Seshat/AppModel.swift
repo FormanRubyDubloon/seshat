@@ -81,7 +81,8 @@ final class AppModel {
     var connection: ConnectionItem? = .appleHealth
     var settingsItem: SettingsItem? = .sources
     /// The measure chosen on both merge screens, so switching between them keeps it.
-    var mergeMeasure: MergedMeasure = .steps
+    /// The metric on the check screen, by identifier.
+    var checkMetric: String = MergedMeasure.steps.rawValue
     /// Bumped whenever a merge finishes, so screens reload.
     var mergeVersion = 0 { didSet { loadMeasures() } }
     /// Bumped for one metric when the background re-merge has written its new figures, so its
@@ -153,7 +154,7 @@ final class AppModel {
         } catch {
             startupError = error.localizedDescription
         }
-        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self); FormShots.startIfAsked(self); RemergeBench.startIfAsked(self); SourcesShots.startIfAsked(self) }
+        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self); FormShots.startIfAsked(self); RemergeBench.startIfAsked(self); SourcesShots.startIfAsked(self); StepSixShots.startIfAsked(self) }
         // For testing: `Seshat --import <path>` starts an import straight away.
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--import"), i + 1 < args.count, interrupted == nil {

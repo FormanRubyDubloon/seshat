@@ -286,3 +286,23 @@ public enum SourceOrder {
         try Summaries.buildAll(db)
     }
 }
+
+extension SourceOrder {
+    /// For each source that combines more than one device recording a metric, those devices
+    /// (id and name) in their inner order: what the chart's sources popover can open (EXPL-02A).
+    public static func combinedDevices(measureID: Int64, in database: AppDatabase) throws -> [Int64: [(id: Int64, name: String)]] {
+        let rows = try database.pool.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT d.id, d.name, d.source_id FROM devices d JOIN measure_devices md ON md.device_id = d.id AND md.measure_id = ?
+                WHERE d.source_id IS NOT NULL
+                ORDER BY d.position, d.id
+                """, arguments: [measureID])
+        }
+        var bySource: [Int64: [(id: Int64, name: String)]] = [:]
+        for r in rows {
+            let name = (r[1] as String).trimmingCharacters(in: .whitespaces)
+            bySource[r[2], default: []].append((r[0], name.isEmpty ? "Unnamed device" : name))
+        }
+        return bySource.filter { $0.value.count > 1 }
+    }
+}
