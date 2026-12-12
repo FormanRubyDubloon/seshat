@@ -18,6 +18,8 @@ public enum TotalsImporter {
         "apple_stand_time": "AppleStandTime", "apple_exercise_time": "AppleExerciseTime", "time_in_daylight": "TimeInDaylight",
     ].mapValues { "HKQuantityTypeIdentifier" + $0 }
 
+    public static let identifiers = Set(metrics.values)
+
     /// The unit Apple's export keeps each in, for a metric the full import never had.
     static let exportUnits: [String: String] = [
         "StepCount": "count", "ActiveEnergyBurned": "kcal", "BasalEnergyBurned": "kcal", "DistanceWalkingRunning": "km",
@@ -60,6 +62,8 @@ public enum TotalsImporter {
                     """, arguments: [finished.timeIntervalSince1970, finished.timeIntervalSince(started), read,
                                      counts.added + counts.replaced, counts.unchanged,
                                      String(decoding: try JSONEncoder().encode(notes), as: UTF8.self), importID])
+                // The join: the merge and the summaries now run on into these hours.
+                if counts.added + counts.replaced + counts.removed > 0 { try FeedJoin.refresh(db) }
                 if let last = hours.map(\.hour).max() {
                     try db.execute(sql: "UPDATE feeds SET data_up_to = max(coalesce(data_up_to, 0), ?) WHERE kind = 'totals'",
                                    arguments: [last + 3600])

@@ -52,6 +52,12 @@ enum StepSixShots {
             await shot("check-weight")
 
             if let chart = await open(MergedMeasure.steps.rawValue) {
+                // Third brief, step 3: the line across the join, merged line and the watch alone.
+                chart.show(.month)
+                try? await Task.sleep(for: .seconds(1))
+                chart.pointer = chart.domain.upperBound.addingTimeInterval(-chart.span * 0.08)
+                await render("steps-joined", chart)
+                chart.pointer = nil
                 chart.show(.quarter)
                 let watches = chart.sources.first { chart.devicesOf[$0.sourceID] != nil }
                 let devices = watches.flatMap { chart.devicesOf[$0.sourceID] } ?? []

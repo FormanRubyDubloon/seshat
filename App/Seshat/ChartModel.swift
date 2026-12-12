@@ -119,6 +119,8 @@ final class ChartModel {
         var names = Dictionary(sources.map { ($0.sourceID, $0.name) }, uniquingKeysWith: { a, _ in a })
         for devices in devicesOf.values { for d in devices { names[-d.id] = d.name } }
         sourceNames = names
+        // After the join, a running total's hours come from the Totals feed, merged by Apple Health.
+        sourceNames[FeedJoin.appleHealthSource] = FeedJoin.appleHealthName
         if let chosen = chosenSources {
             let known = Set(names.keys)
             if !chosen.isSubset(of: known) { chosenSources = chosen.intersection(known) }

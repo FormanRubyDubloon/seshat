@@ -115,7 +115,9 @@ public enum Merger {
         let devices = order.filter(withRecords.contains)
         let sourceOf = try Devices.sourceOf(db)
         switch kind {
-        case .total: try mergeTotal(measureID: measureID, devices: devices, sourceOf: sourceOf, db)
+        case .total:
+            try mergeTotal(measureID: measureID, devices: devices, sourceOf: sourceOf, db)
+            if FeedJoin.isRunningTotal(identifier) { try FeedJoin.apply(measureID: measureID, db) }
         case .daily: try mergeDaily(measureID: measureID, devices: devices, sourceOf: sourceOf, db)
         case .readings: try mergeReadings(measureID: measureID, devices: devices, sourceOf: sourceOf, rule: readingsRule, db)
         case .stretch: try mergeStretch(measureID: measureID, identifier: identifier, devices: devices, sourceOf: sourceOf, db)

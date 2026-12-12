@@ -209,6 +209,19 @@ public enum MergeCheck {
                 WHERE r.measure_id = ? AND r.start < ? AND r.end >= ? AND r.start >= ? - 864000
                 ORDER BY position, inner, r.start
                 """, arguments: [measureID, dayEnd, dayStart, dayStart])
+            // Apple Health's own hours from the Totals feed, after the join.
+            var feed: [DayRecord] = []
+            if FeedJoin.isRunningTotal(identifier) {
+                let join = try FeedJoin.joinHour(db)
+                for r in try Row.fetchAll(db, sql: "SELECT hour, value FROM feed_totals WHERE measure_id = ? AND hour >= ? AND hour < ? ORDER BY hour",
+                                          arguments: [measureID, dayStart, dayEnd]) {
+                    let hour: Int64 = r["hour"], v: Double = r["value"]
+                    feed.append(DayRecord(id: -hour, source: FeedJoin.appleHealthName, device: "Totals feed", position: 1_000_000,
+                                          start: Date(timeIntervalSince1970: TimeInterval(hour)),
+                                          end: Date(timeIntervalSince1970: TimeInterval(hour + 3600)),
+                                          value: v, counted: join.map { hour >= $0 } == true ? v : 0))
+                }
+            }
             return rows.map { row in
                 let start: Int64 = row["start"], end: Int64 = row["end"]
                 // A stretch's value is its length in minutes; a text reading counts as 1.
@@ -224,7 +237,7 @@ public enum MergeCheck {
                                  start: Date(timeIntervalSince1970: TimeInterval(row["start"] as Int64)),
                                  end: Date(timeIntervalSince1970: TimeInterval(row["end"] as Int64)),
                                  value: value, counted: counted)
-            }
+            } + feed
         }
     }
 

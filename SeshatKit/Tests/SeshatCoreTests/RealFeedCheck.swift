@@ -146,3 +146,75 @@ import GRDB
     print("SAME FILE AGAIN: stored \(r.records_added) unchanged \(r.records_held); table the same: \(before == after)")
     #expect(r.records_added == 0 && before == after)
 }
+
+/// Step 3 of the third brief on a copy of the real database: the eight running totals' days from
+/// the app's own merge against the Totals feed's hours, the hours the feed leaves out, and steps
+/// for each day with the join where it is and moved back to SESHAT_JOIN_AT ("2026-12-04 15:19:07").
+@Test func realTotalsJoin() throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let dbPath = env["SESHAT_REAL_FEED"], let samples = env["SESHAT_FEED_SAMPLES"] else { return }
+    let database = try AppDatabase(url: URL(fileURLWithPath: dbPath))
+    let days = (1...11).map { String(format: "2026-12-%02d", $0) }
+    let realJoin = try database.pool.read { try FeedJoin.joinPoint($0)! }
+    // Before the feed: each metric's own merge by day, and by hour for the gap check.
+    var own: [String: [String: Double]] = [:]
+    var ownHours: [String: [Int64: Double]] = [:]
+    try database.pool.read { db in
+        for id in TotalsImporter.identifiers.sorted() {
+            let short = id.replacingOccurrences(of: "HKQuantityTypeIdentifier", with: "")
+            for d in days { own[short, default: [:]][d] = try MergeCheck.value(identifier: id, dayStart: Merger.dayStart(key: d)!, db) }
+            guard let mid = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [id]) else { continue }
+            for r in try Row.fetchAll(db, sql: "SELECT bucket, sum FROM summaries WHERE measure_id = ? AND source_id = 0 AND size = 'hour' AND bucket >= ? AND bucket < ?",
+                                      arguments: [mid, Merger.dayStart(key: "2026-11-30")!, realJoin]) {
+                ownHours[short, default: [:]][r["bucket"]] = r["sum"]
+            }
+        }
+    }
+    for w in [49, 50] {
+        try TotalsImporter.importFile(URL(fileURLWithPath: samples).appendingPathComponent("totals/HealthAutoExport-2026-\(w).json"), into: database)
+    }
+    func report(_ label: String) throws {
+        let join = try database.pool.read { try FeedJoin.joinHour($0) }
+        print("JOIN \(label): join hour \(join.map { Date(timeIntervalSince1970: TimeInterval($0)) }?.description ?? "none")")
+        try database.pool.read { db in
+            for d in days {
+                let v = try MergeCheck.value(identifier: "HKQuantityTypeIdentifierStepCount", dayStart: Merger.dayStart(key: d)!, db)
+                print("  steps \(d): \(v.map { String(Int($0.rounded())) } ?? "-")")
+            }
+        }
+    }
+    try report("at the real join")
+    // Feed days against the app's own merge, for every metric, with the hours each side has alone.
+    try database.pool.read { db in
+        for id in TotalsImporter.identifiers.sorted() {
+            let short = id.replacingOccurrences(of: "HKQuantityTypeIdentifier", with: "")
+            guard let mid = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [id]) else { continue }
+            var feedHours: [Int64: Double] = [:]
+            for r in try Row.fetchAll(db, sql: "SELECT hour, value FROM feed_totals WHERE measure_id = ? AND hour < ?", arguments: [mid, realJoin - 3600]) {
+                feedHours[r["hour"]] = r["value"]
+            }
+            var line = "FEEDvOWN \(short):"
+            for d in days.prefix(9) {
+                let a = Merger.dayStart(key: d)!, b = Merger.dayEnd(a)
+                let f = feedHours.filter { $0.key >= a && $0.key < b }.values.reduce(0, +)
+                let o = own[short]?[d] ?? 0
+                line += " \(d.suffix(2)): \(String(format: "%.0f", f))/\(String(format: "%.0f", o))"
+            }
+            print(line)
+            let mine = ownHours[short] ?? [:]
+            let onlyOwn = mine.filter { $0.key < realJoin - 3600 && feedHours[$0.key] == nil && $0.value > 0 }
+            let onlyFeed = feedHours.filter { mine[$0.key] == nil }
+            print("  hours only in own merge: \(onlyOwn.count), summing \(String(format: "%.1f", onlyOwn.values.reduce(0, +))); largest \(String(format: "%.1f", onlyOwn.values.max() ?? 0)); hours only in feed: \(onlyFeed.count), summing \(String(format: "%.1f", onlyFeed.values.reduce(0, +)))")
+        }
+    }
+    if let moved = env["SESHAT_JOIN_AT"], let t = ExportDate.parse(moved + " +0000") {
+        try database.pool.write { db in
+            try db.execute(sql: "UPDATE imports SET export_date = ? WHERE id = (SELECT max(id) FROM imports WHERE kind = 'export')", arguments: [t.seconds])
+            try FeedJoin.refresh(db)
+        }
+        try report("moved to \(moved)")
+        let detail = try MergeCheck.records(identifier: "HKQuantityTypeIdentifierStepCount", day: "2026-12-04", in: database)
+        let counted = Dictionary(grouping: detail, by: \.source).mapValues { $0.reduce(0) { $0 + $1.counted } }
+        print("  4 Dec detail, counted by source: \(counted.mapValues { Int($0.rounded()) })")
+    }
+}
