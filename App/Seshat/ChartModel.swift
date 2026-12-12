@@ -424,21 +424,65 @@ final class ChartModel {
         return lo
     }
 
-    /// The point nearest a moment, on the main line or the first chosen source.
-    func nearest(to d: Date) -> (ChartPoint, String?)? {
-        let pts = main.isEmpty ? (sourceLines.first?.points ?? []) : main
-        guard !pts.isEmpty else { return nil }
-        let i = firstIndex(pts, atOrAfter: d)
-        let candidates = [i - 1, i].filter { $0 >= 0 && $0 < pts.count }.map { pts[$0] }
-        guard let p = candidates.min(by: { abs($0.date.timeIntervalSince(d)) < abs($1.date.timeIntervalSince(d)) }) else { return nil }
-        return (p, sourceName(p.source))
+    /// One data set's value at the hovered moment, for the hover card and its dot.
+    struct HoverRow: Identifiable {
+        var id: String
+        var name: String?
+        /// For the merged line, the source its figure came from.
+        var detail: String?
+        var color: Color
+        var dashed = false
+        /// The point as stored, for the card's figure.
+        var point: ChartPoint
+        /// Where its dot goes on the plot's own scale (an overlay is drawn moved onto it).
+        var plotted: Double
+        var measure: MeasureListItem
     }
 
-    func nearestOverlay(to d: Date) -> ChartPoint? {
-        guard !overlayPoints.isEmpty else { return nil }
-        let i = firstIndex(overlayPoints, atOrAfter: d)
-        return [i - 1, i].filter { $0 >= 0 && $0 < overlayPoints.count }.map { overlayPoints[$0] }
-            .min { abs($0.date.timeIntervalSince(d)) < abs($1.date.timeIntervalSince(d)) }
+    /// Every data set on show at the moment nearest `d`: the merged line, or each chosen source
+    /// or device, then the overlay. Each reads its own nearest point, so a card never shows one
+    /// line's figure beside another line's dot. A line with nothing close enough is left out.
+    func hover(at d: Date) -> (date: Date, rows: [HoverRow])? {
+        // The first line on show decides the moment; the others are read at that moment.
+        let first: [ChartPoint] = !main.isEmpty ? main : (sourceLines.first { !$0.points.isEmpty }?.points ?? overlayPoints)
+        guard let anchor = Self.closest(first, to: d, within: .infinity, firstIndex) else { return nil }
+        let at = anchor.date
+        // Close enough to count as the same moment: half a summary, or a few pixels of records.
+        let reach: TimeInterval = {
+            switch resolution {
+            case .summary(let size): return size.seconds / 2
+            case .raw: return max(span / Double(max(plotWidth, 1)) * 8, 1)
+            }
+        }()
+        var rows: [HoverRow] = []
+        if !main.isEmpty, let p = Self.closest(main, to: at, within: reach, firstIndex) {
+            rows.append(HoverRow(id: "main", name: measure.name, detail: measure.sourceCount > 1 ? sourceName(p.source) : nil,
+                                 color: Theme.chartFirst, point: p, plotted: p.value, measure: measure))
+        }
+        for line in sourceLines {
+            if let p = Self.closest(line.points, to: at, within: reach, firstIndex) {
+                rows.append(HoverRow(id: "line\(line.id)", name: line.name, color: line.color, point: p, plotted: p.value, measure: measure))
+            }
+        }
+        if let over = overlay, let p = Self.closest(overlayPoints, to: at, within: reach, firstIndex) {
+            let m = yDomain, o = overlayDomain
+            let y = m.lowerBound + (p.value - o.lowerBound) * (m.upperBound - m.lowerBound) / (o.upperBound - o.lowerBound)
+            rows.append(HoverRow(id: "overlay", name: over.name, color: Theme.chartSecond, dashed: true, point: p, plotted: y, measure: over))
+        }
+        return rows.isEmpty ? nil : (at, rows)
+    }
+
+    static func closest(_ pts: [ChartPoint], to d: Date, within reach: TimeInterval,
+                        _ firstIndex: ([ChartPoint], Date) -> Int) -> ChartPoint? {
+        guard !pts.isEmpty else { return nil }
+        let i = firstIndex(pts, d)
+        var best: ChartPoint?
+        var gap = TimeInterval.infinity
+        for j in [i - 1, i] where j >= 0 && j < pts.count {
+            let g = abs(pts[j].date.timeIntervalSince(d))
+            if g < gap { gap = g; best = pts[j] }
+        }
+        return gap <= reach ? best : nil
     }
 
     // MARK: Stat tiles
