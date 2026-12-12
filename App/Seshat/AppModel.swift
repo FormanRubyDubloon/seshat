@@ -154,7 +154,7 @@ final class AppModel {
         } catch {
             startupError = error.localizedDescription
         }
-        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self); FormShots.startIfAsked(self); RemergeBench.startIfAsked(self); SourcesShots.startIfAsked(self); StepSixShots.startIfAsked(self) }
+        DispatchQueue.main.async { DebugSnapshots.startIfAsked(); ChartBench.startIfAsked(self); ChartShots.startIfAsked(self); DashboardShots.startIfAsked(self); FeedShots.startIfAsked(self); FormShots.startIfAsked(self); ExplorerShots.startIfAsked(self); RemergeBench.startIfAsked(self); SourcesShots.startIfAsked(self); StepSixShots.startIfAsked(self) }
         // For testing: `Seshat --import <path>` starts an import straight away.
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--import"), i + 1 < args.count, interrupted == nil {
