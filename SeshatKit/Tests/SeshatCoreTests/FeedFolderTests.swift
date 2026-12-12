@@ -114,8 +114,8 @@ private func put(_ data: Data, _ url: URL, ago: TimeInterval = 60) throws {
     #expect(b.contains("Time Grouping to Hours"))
     guard case .refused(let c) = out[key(stray)] else { Issue.record("stray file not refused"); return }
     #expect(c == "This isn't a Health Auto Export file, so it was left alone.")
-    // The right kind, for a feed not read yet: recognised, and kept for its importer.
-    #expect(out[key(inWorkouts)] == .waiting)
+    // The right kind: imported.
+    guard case .imported = out[key(inWorkouts)] else { Issue.record("workouts not imported"); return }
 
     // Every file is still where it was, untouched, and a refusal is listed with its reason.
     for u in [inRecords, daily, stray, inWorkouts] { #expect(FileManager.default.fileExists(atPath: u.path)) }

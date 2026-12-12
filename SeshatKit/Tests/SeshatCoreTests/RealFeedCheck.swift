@@ -218,3 +218,38 @@ import GRDB
         print("  4 Dec detail, counted by source: \(counted.mapValues { Int($0.rounded()) })")
     }
 }
+
+/// Step 5 of the third brief: the developer's real Workouts and State of Mind files against a copy
+/// of the real database (SESHAT_REAL_FEED, SESHAT_FEED_SAMPLES). Prints counts only.
+@Test func realWorkoutsAndMind() throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let dbPath = env["SESHAT_REAL_FEED"], let samples = env["SESHAT_FEED_SAMPLES"] else { return }
+    let database = try AppDatabase(url: URL(fileURLWithPath: dbPath))
+    let before = try database.pool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM workouts")! }
+    for round in 1...2 {
+        for w in [49, 50] {
+            let r = try WorkoutsImporter.importFile(URL(fileURLWithPath: samples).appendingPathComponent("workouts/HealthAutoExport-2026-\(w).json"), into: database)
+            print("WORKOUTS round \(round) week \(w): \(r.status) read \(r.records_read) added \(r.workouts_added) held \(r.records_held) routes \(r.routes_added) \(r.error ?? "")")
+            for s in r.skippedItems { print("  note: \(s.what) \(s.count ?? 0)") }
+        }
+    }
+    try database.pool.read { db in
+        let after = try Int.fetchOne(db, sql: "SELECT count(*) FROM workouts")!
+        print("WORKOUTS held before \(before), after \(after)")
+        for r in try Row.fetchAll(db, sql: """
+            SELECT replace(w.activity_type, 'HKWorkoutActivityType', '') AS t, trim(d.name) AS d, datetime(w.start, 'unixepoch') AS s, w.origin,
+                   w.hae_id IS NOT NULL AS has_id, w.route_file IS NOT NULL AS route
+            FROM workouts w JOIN devices d ON d.id = w.device_id WHERE w.start >= strftime('%s', '2026-11-30') ORDER BY w.start, d.name
+            """) {
+            print("  \(r["s"] as String) \(r["t"] as String) [\(r["d"] as String)] \(r["origin"] as String) id:\(r["has_id"] as Bool) route:\(r["route"] as Bool)")
+        }
+    }
+    for round in 1...2 {
+        for w in [49, 50] {
+            let r = try MindImporter.importFile(URL(fileURLWithPath: samples).appendingPathComponent("mind/HealthAutoExport-2026-\(w).json"), into: database)
+            print("MIND round \(round) week \(w): \(r.status) read \(r.records_read) added \(r.records_added) held \(r.records_held) \(r.error ?? "")")
+        }
+    }
+    let mood = try MeasureListItem.all(in: database).first { $0.identifier == MindImporter.identifier }
+    print("MOOD listed: \(mood.map { "\($0.name) in \($0.group)" } ?? "no")")
+}

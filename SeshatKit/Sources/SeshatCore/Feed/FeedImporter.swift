@@ -300,7 +300,8 @@ public enum FeedImporter {
     }
 
     /// A full import takes over the feed's records up to its export date: copies it also holds are
-    /// dropped, and the rest are counted as its own, so the next feed file can't remove them.
+    /// dropped, and the rest are counted as its own, so the next feed file can't remove them. A
+    /// workout from the feed that the import also has (same device, start and end) gives way to it.
     static func handOver(toExport importID: Int64, _ db: Database) throws {
         guard let until = try Int64.fetchOne(db, sql: "SELECT export_date FROM imports WHERE id = ?", arguments: [importID]) else { return }
         try db.execute(sql: """
@@ -310,7 +311,10 @@ public enum FeedImporter {
                           AND o.device_id = r.device_id AND o.import_id = ?);
             UPDATE records SET import_id = ?
             WHERE import_id IN (SELECT id FROM imports WHERE kind = 'feed') AND start < ?;
-            """, arguments: [until, importID, importID, until])
+            DELETE FROM workouts AS w
+            WHERE w.origin = 'feed' AND EXISTS (SELECT 1 FROM workouts o WHERE o.import_id = ? AND o.id != w.id
+                AND o.device_id = w.device_id AND abs(o.start - w.start) <= 1 AND abs(o.end - w.end) <= 1);
+            """, arguments: [until, importID, importID, until, importID])
     }
 
     // MARK: Helpers

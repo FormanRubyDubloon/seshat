@@ -371,6 +371,27 @@ public final class AppDatabase: Sendable {
                 ) WITHOUT ROWID;
                 """)
         }
+        m.registerMigration("v11-feed-workouts-mind") { db in
+            // Third brief, step 5. Workouts from the feed carry Health Auto Export's ID and say where
+            // they came from; State of Mind entries are kept by their ID.
+            try db.execute(sql: """
+                ALTER TABLE workouts ADD COLUMN hae_id TEXT;
+                ALTER TABLE workouts ADD COLUMN origin TEXT NOT NULL DEFAULT 'import';    -- import or feed
+                CREATE UNIQUE INDEX workouts_hae_id ON workouts(hae_id) WHERE hae_id IS NOT NULL;
+                CREATE TABLE mind_entries (
+                    id TEXT PRIMARY KEY,                -- Health Auto Export's ID
+                    kind TEXT NOT NULL,                 -- momentary_emotion or daily_mood
+                    start INTEGER NOT NULL,
+                    end INTEGER NOT NULL,
+                    valence REAL NOT NULL,              -- -1 to 1
+                    classification TEXT,
+                    labels TEXT,                        -- JSON lists
+                    associations TEXT,
+                    record_id INTEGER,                  -- its rating in records, as the Mood metric
+                    import_id INTEGER NOT NULL
+                );
+                """)
+        }
         return m
     }
 }

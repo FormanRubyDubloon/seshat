@@ -37,9 +37,8 @@ public enum FeedKind: String, CaseIterable, Sendable, Identifiable, Codable {
     /// Records and Totals keep the app current; the other two are optional.
     public var isNeeded: Bool { self == .records || self == .totals }
 
-    /// Feeds whose files the app imports so far. The others are recognised and checked, and wait
-    /// for their importers (third brief, step 5).
-    public var isRead: Bool { self == .records || self == .totals }
+    /// Feeds whose files the app imports. All four, since the third brief's step 5.
+    public var isRead: Bool { true }
 }
 
 /// What a file turned out to hold, from its contents (never its name).
