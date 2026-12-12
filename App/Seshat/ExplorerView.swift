@@ -30,27 +30,25 @@ struct ExplorerList: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 22) {
-            groupList
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("\(shown.count) metrics, most records first").font(Theme.body)
-                    Spacer()
-                    Picker("Range", selection: $range) {
-                        ForEach(ChartRange.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-                    Button("Sources: Merged") {}.disabled(true).help("Choose sources on a metric's own screen")
+        VStack(alignment: .leading, spacing: 14) {
+            groupTabs
+            HStack {
+                Text("\(shown.count) metrics, most records first").font(Theme.body)
+                Spacer()
+                Picker("Range", selection: $range) {
+                    ForEach(ChartRange.allCases) { Text($0.rawValue).tag($0) }
                 }
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.tileGap), count: 3), spacing: Theme.tileGap) {
-                        ForEach(shown) { m in
-                            Button { model.explorerPath.append(m) } label: { MeasureTile(measure: m, range: range) }
-                                .buttonStyle(.plain)
-                        }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                Button("Sources: Merged") {}.disabled(true).help("Choose sources on a metric's own screen")
+            }
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.tileGap), count: 3), spacing: Theme.tileGap) {
+                    ForEach(shown) { m in
+                        Button { model.explorerPath.append(m) } label: { MeasureTile(measure: m, range: range) }
+                            .buttonStyle(.plain)
                     }
-                    .padding(.bottom, 20)
                 }
+                .padding(.bottom, 20)
             }
         }
         .padding(.horizontal, 22)
@@ -59,32 +57,55 @@ struct ExplorerList: View {
         .searchable(text: $search, placement: .toolbar, prompt: "Search metrics")
     }
 
-    private var groupList: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            groupRow("All metrics", model.measures.count, selected: group == nil) { group = nil }
-            ForEach(groups, id: \.0) { g in
-                groupRow(g.0, g.1, selected: group == g.0) { group = g.0 }
-            }
-            Divider().padding(.vertical, 6)
-            groupRow("Logged by me", nil, selected: false) {}.disabled(true)
-            groupRow("Traits from DNA", nil, selected: false) {}.disabled(true)
-        }
-        .frame(width: 200)
+    /// One tab per group, as on the dashboard. Scrolls sideways when the window is too narrow for all of them.
+    @ViewBuilder private var groupTabs: some View {
+        if Self.withoutScrolling { tabRow.fixedSize() } else { ScrollView(.horizontal, showsIndicators: false) { tabRow } }
     }
 
-    private func groupRow(_ title: String, _ count: Int?, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text(count.map(String.init) ?? "Later").foregroundStyle(Theme.textSecondary)
+    /// Set by the picture-taking mode: scroll views come out blank in pictures drawn off screen.
+    static var withoutScrolling = false
+
+    private var tabRow: some View {
+            HStack(spacing: 10) {
+                HStack(spacing: 1) {
+                    tab("All", model.measures.count, selected: group == nil) { group = nil }
+                    ForEach(groups, id: \.0) { g in
+                        tab(g.0, g.1, selected: group == g.0) { group = g.0 }
+                    }
+                }
+                .padding(2)
+                .background(Theme.fill, in: Capsule())
+                HStack(spacing: 1) {
+                    tab("Logged by me", nil, selected: false) {}
+                    tab("Traits from DNA", nil, selected: false) {}
+                }
+                .disabled(true)
+                .help("Later")
             }
-            .font(selected ? Theme.body.weight(.semibold) : Theme.body)
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(selected ? Theme.fill : .clear, in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
+    }
+
+    private func tab(_ title: String, _ count: Int?, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            // The bold label's width is kept for every tab, so choosing one doesn't shift the others.
+            ZStack {
+                label(title, count, bold: true).hidden()
+                label(title, count, bold: selected)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 26)
+            .background(selected ? Theme.card : .clear, in: Capsule())
+            .shadow(color: selected ? .black.opacity(0.12) : .clear, radius: 1, y: 0.5)
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .foregroundStyle(count == nil ? Theme.textSecondary : Theme.text)
+    }
+
+    private func label(_ title: String, _ count: Int?, bold: Bool) -> some View {
+        HStack(spacing: 5) {
+            Text(title).font(bold ? Theme.body.weight(.semibold) : Theme.body)
+            Text(count.map(String.init) ?? "Later").font(Theme.caption).foregroundStyle(Theme.textSecondary).monospacedDigit()
+        }
     }
 }
 

@@ -337,3 +337,25 @@ enum DashboardShots {
         }
     }
 }
+
+/// `--explorer-shots <folder>`: the top of the Explorer with its group tabs, drawn off screen, then quits.
+@MainActor enum ExplorerShots {
+    static func startIfAsked(_ model: AppModel) {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "--explorer-shots"), i + 1 < args.count else { return }
+        let folder = URL(fileURLWithPath: args[i + 1])
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            ExplorerList.withoutScrolling = true
+            for (name, width) in [("explorer-tabs", 1460.0)] {
+                let r = ImageRenderer(content: ExplorerList().environment(model).frame(width: width, height: 120, alignment: .top).background(Theme.background))
+                r.scale = 2
+                if let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                    try? rep.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name + ".png"))
+                }
+            }
+            NSApp.terminate(nil)
+        }
+    }
+}
