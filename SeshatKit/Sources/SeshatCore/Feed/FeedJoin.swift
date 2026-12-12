@@ -19,9 +19,14 @@ public enum FeedJoin {
         TotalsImporter.identifiers.contains(identifier)
     }
 
-    /// The end of the last full import's data. The same moment for every running total.
+    /// The end of the last full import's data. The same moment for every running total. A full
+    /// import merges before it marks itself finished, so the one being finished counts too: a
+    /// newer import moves the join forward (third brief, step 4).
     public static func joinPoint(_ db: Database) throws -> Int64? {
-        try Int64.fetchOne(db, sql: "SELECT export_date FROM imports WHERE kind = 'export' AND status = 'finished' ORDER BY id DESC LIMIT 1")
+        try Int64.fetchOne(db, sql: """
+            SELECT export_date FROM imports WHERE kind = 'export' AND status IN ('finished', 'running') AND export_date IS NOT NULL
+            ORDER BY export_date DESC LIMIT 1
+            """)
     }
 
     /// Where the feed takes over: nil while the Totals feed has no hours from the join point on,

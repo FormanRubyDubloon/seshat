@@ -3,7 +3,7 @@ import GRDB
 import Testing
 @testable import SeshatCore
 
-private func makeExport(records: [String], extra: String = "") throws -> URL {
+func makeExport(records: [String], extra: String = "", exportDate: String = "2026-12-10 15:19:07 +0000") throws -> URL {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("seshat-test-\(UUID().uuidString)/apple_health_export")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let xml = """
@@ -12,7 +12,7 @@ private func makeExport(records: [String], extra: String = "") throws -> URL {
     <!ELEMENT HealthData (ExportDate,Me,(Record|Correlation|Workout|ActivitySummary)*)>
     ]>
     <HealthData locale="en_GB">
-     <ExportDate value="2026-12-10 15:19:07 +0000"/>
+     <ExportDate value="\(exportDate)"/>
      <Me HKCharacteristicTypeIdentifierDateOfBirth="1980-01-01"/>
     \(records.joined(separator: "\n"))
     \(extra)
@@ -22,9 +22,9 @@ private func makeExport(records: [String], extra: String = "") throws -> URL {
     return dir.deletingLastPathComponent()
 }
 
-private let watchHardware = "name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,2, software:10.0"
+let watchHardware = "name:Apple Watch, manufacturer:Apple Inc., model:Watch, hardware:Watch6,2, software:10.0"
 
-private func record(_ type: String = "HKQuantityTypeIdentifierStepCount", source: String = "Watch", version: String = "10.0",
+func record(_ type: String = "HKQuantityTypeIdentifierStepCount", source: String = "Watch", version: String = "10.0",
                     hardware: String? = watchHardware, start: String, value: String, meta: String = "") -> String {
     let device = hardware.map { #" device="&lt;&lt;HKDevice: 0x\#(Int.random(in: 1000...9999))&gt;, \#($0)&gt;""# } ?? ""
     let open = #" <Record type="\#(type)" sourceName="\#(source)" sourceVersion="\#(version)"\#(device) unit="count" creationDate="\#(start)" startDate="\#(start)" endDate="\#(start)" value="\#(value)""#
