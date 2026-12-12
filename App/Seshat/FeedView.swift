@@ -163,7 +163,7 @@ struct FeedScreen: View {
                          "Older records in a feed file are matched and skipped")
                 }
                 recentTable
-                Text("Each file is checked against its folder by what it holds, not its name. A file of the wrong kind is left where it is and listed here with the reason. Only the Records feed is imported so far; files in the other folders are checked and kept for later. A file that fails is kept, and Import Now tries it again.")
+                Text("Each file is checked against its folder by what it holds, not its name. A file of the wrong kind is left where it is and listed here with the reason. Records and Totals files are imported; Workouts and State of Mind files are checked and kept for later. Totals are stored by the hour and join the charts in a later step. A file that fails is kept, and Import Now tries it again.")
                     .font(Theme.caption).foregroundStyle(Theme.textSecondary)
             }
             .padding(Theme.screenPadding)
