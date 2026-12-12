@@ -147,3 +147,14 @@ Health Auto Export names every automation's files the same way (`HealthAutoExpor
 - **The right kind for its folder.** `FeedFileKind` reads a file as a stream and decides by what it holds, never its name: a metrics file with any row off the hour is Records; one with every row on the hour is Totals; one with every row at midnight is a daily summary; a workouts or state of mind section makes it Workouts or State of Mind. A file of the wrong kind, a daily summary ("set Time Grouping to Hours") or a file that isn't Health Auto Export's is not imported, is left where it is, and is listed with the reason.
 - **Only Records is imported so far.** Files in the other three folders are checked and kept; their importers come in later steps, and they are read then without needing to change.
 - Checked against the real files of the four automations and a copy of the database: each file is recognised as its own kind; an unchanged file and a touched one are passed over; a rewritten week-50 file is picked up and imported again in under a second; a totals file in the Records folder is refused and left in place.
+
+## Third brief, step 2: reading a totals file
+
+`TotalsImporter` reads a Totals feed file (Summarize Data on, grouped by hour) into `feed_totals`, one row per metric and hour.
+
+- Only the eight running totals are read: steps, active and resting energy, walking and running distance, flights, stand time, exercise time and time in daylight. Every other metric in the file is counted in a note and left to the Records feed.
+- Each row's time and offset give the hour's start in UTC. The unit is read from the file and converted to the one the app keeps (energy arrives in kJ and is kept in kcal). The blended source on a row is ignored, and no device is made for it.
+- An hour already held takes the newest file's figure, the unfinished current hour included. "Already had" counts hours whose figure didn't change; "Records added" counts hours stored or replaced. An hour an earlier copy of the same week held and the rewritten copy no longer has is removed.
+- A records file's running totals are still not stored.
+- The hours aren't used in charts or totals yet: joining them to the app's own merge is step 3.
+- Checked against the real totals files and a copy of the database: the two weeks stored about 500 hours each across the eight metrics; the same file read again changed nothing; week 50 rewritten with one more day added that day's hours and left the rest as they were.

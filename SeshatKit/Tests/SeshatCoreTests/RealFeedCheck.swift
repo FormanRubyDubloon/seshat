@@ -84,3 +84,65 @@ import GRDB
     try put(try Data(contentsOf: sample(.records, 50)), week50, ago: 1)
     try report("a file changed a second ago")
 }
+
+/// Step 2 of the third brief against the developer's real totals files and a copy of the real
+/// database (SESHAT_REAL_FEED, SESHAT_FEED_SAMPLES, SESHAT_FEED_WORK as for `realFeedFolders`).
+/// Prints counts and day sums only to the console.
+@Test func realTotalsFiles() throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let dbPath = env["SESHAT_REAL_FEED"], let samples = env["SESHAT_FEED_SAMPLES"], let work = env["SESHAT_FEED_WORK"] else { return }
+    let database = try AppDatabase(url: URL(fileURLWithPath: dbPath))
+    let fm = FileManager.default
+    let folder = URL(fileURLWithPath: work).appendingPathComponent("totals")
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    for k in FeedKind.allCases { try FeedFolders.setFolder(k, k == .totals ? folder : nil, in: database) }
+    func put(_ data: Data, _ name: String, ago: TimeInterval) throws {
+        let to = folder.appendingPathComponent(name)
+        try data.write(to: to)
+        try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-ago)], ofItemAtPath: to.path)
+    }
+    func look(_ label: String) throws {
+        let t = Date()
+        let out = try FeedFolders.scan(database)
+        print("SCAN \(label): \(out.count) file(s) in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+        for (c, o) in out {
+            guard case .imported(let id) = o else { print("  \(c.url.lastPathComponent): \(o)"); continue }
+            let r = try database.pool.read { try ImportRecord.fetchOne($0, key: id)! }
+            print("  \(c.url.lastPathComponent): \(r.status) read \(r.records_read) stored \(r.records_added) unchanged \(r.records_held) \(r.error ?? "")")
+            for s in r.skippedItems { print("    note: \(s.what) \(s.count ?? 0)") }
+        }
+        let rows = try database.pool.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT replace(m.identifier, 'HKQuantityTypeIdentifier', '') AS id, m.unit, count(*) AS n,
+                  datetime(min(t.hour), 'unixepoch') AS first, datetime(max(t.hour), 'unixepoch') AS last
+                FROM feed_totals t JOIN measures m ON m.id = t.measure_id GROUP BY 1 ORDER BY 1
+                """)
+        }
+        for r in rows { print("  held \(r["id"] as String) [\(r["unit"] as String? ?? "")]: \(r["n"] as Int) hours, \(r["first"] as String) … \(r["last"] as String)") }
+    }
+    func src(_ w: Int) -> URL { URL(fileURLWithPath: samples).appendingPathComponent("totals/HealthAutoExport-2026-\(w).json") }
+    // Week 50 as it stood a day earlier: the real file without its last day's hours.
+    let full = try Data(contentsOf: src(50))
+    var json = try JSONSerialization.jsonObject(with: full) as! [String: Any]
+    var body = json["data"] as! [String: Any]
+    let metrics = body["metrics"] as! [[String: Any]]
+    let lastDay = metrics.flatMap { ($0["data"] as? [[String: Any]] ?? []).compactMap { $0["date"] as? String } }.max()!.prefix(10)
+    body["metrics"] = metrics.map { m -> [String: Any] in
+        var m = m
+        m["data"] = (m["data"] as? [[String: Any]] ?? []).filter { !(($0["date"] as? String) ?? "").hasPrefix(lastDay) }
+        return m
+    }
+    json["data"] = body
+    try put(try Data(contentsOf: src(49)), "HealthAutoExport-2026-49.json", ago: 300)
+    try put(try JSONSerialization.data(withJSONObject: json), "HealthAutoExport-2026-50.json", ago: 200)
+    try look("week 49, and week 50 without \(lastDay)")
+    try look("nothing changed")
+    try put(full, "HealthAutoExport-2026-50.json", ago: 100)
+    try look("week 50 rewritten with \(lastDay)")
+    // The same contents again, as a retry would read them: nothing changes.
+    let before = try database.pool.read { try Row.fetchAll($0, sql: "SELECT measure_id, hour, value FROM feed_totals ORDER BY 1, 2") }
+    let r = try TotalsImporter.importFile(folder.appendingPathComponent("HealthAutoExport-2026-50.json"), into: database)
+    let after = try database.pool.read { try Row.fetchAll($0, sql: "SELECT measure_id, hour, value FROM feed_totals ORDER BY 1, 2") }
+    print("SAME FILE AGAIN: stored \(r.records_added) unchanged \(r.records_held); table the same: \(before == after)")
+    #expect(r.records_added == 0 && before == after)
+}

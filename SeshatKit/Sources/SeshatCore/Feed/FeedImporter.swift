@@ -196,7 +196,7 @@ public enum FeedImporter {
         }
         var skipped: [SkippedItem] = []
         if totals > 0 {
-            skipped.append(SkippedItem(what: "Running totals (steps, energy, distance and the like) and stand hours, left to the full import.", count: totals))
+            skipped.append(SkippedItem(what: "Running totals (steps, energy, distance and the like) and stand hours, not stored: totals come from the Totals feed.", count: totals))
         }
         if blended > 0 { skipped.append(SkippedItem(what: "Readings credited to two sources at once.", count: blended)) }
         for (name, n) in unknown.sorted(by: { $0.key < $1.key }) {

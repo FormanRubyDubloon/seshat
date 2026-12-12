@@ -38,8 +38,8 @@ public enum FeedKind: String, CaseIterable, Sendable, Identifiable, Codable {
     public var isNeeded: Bool { self == .records || self == .totals }
 
     /// Feeds whose files the app imports so far. The others are recognised and checked, and wait
-    /// for their importers (third brief, steps 2 and 5).
-    public var isRead: Bool { self == .records }
+    /// for their importers (third brief, step 5).
+    public var isRead: Bool { self == .records || self == .totals }
 }
 
 /// What a file turned out to hold, from its contents (never its name).

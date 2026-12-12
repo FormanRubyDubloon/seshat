@@ -358,6 +358,19 @@ public final class AppDatabase: Sendable {
                 UPDATE imports SET feed = 'records' WHERE kind = 'feed';
                 """)
         }
+        m.registerMigration("v10-feed-totals") { db in
+            // Third brief, step 2. Apple Health's own hourly totals for the eight running totals,
+            // from the Totals feed. One row per metric and hour; the newest file's figure wins.
+            try db.execute(sql: """
+                CREATE TABLE feed_totals (
+                    measure_id INTEGER NOT NULL,
+                    hour INTEGER NOT NULL,              -- the hour's start, UTC seconds
+                    value REAL NOT NULL,                -- in the measure's own unit
+                    import_id INTEGER NOT NULL,         -- the file it came from
+                    PRIMARY KEY (measure_id, hour)
+                ) WITHOUT ROWID;
+                """)
+        }
         return m
     }
 }

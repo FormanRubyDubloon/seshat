@@ -152,7 +152,8 @@ public enum FeedFolders {
             try remember(c, contents: contents, result: "waiting", importID: nil, database)
             return .waiting
         }
-        let r = try FeedImporter.importFile(c.url, feed: c.feed, into: database)
+        let r = c.feed == .totals ? try TotalsImporter.importFile(c.url, into: database)
+                                  : try FeedImporter.importFile(c.url, feed: c.feed, into: database)
         try remember(c, contents: contents, result: r.status == "failed" ? "failed" : "imported", importID: r.id, database)
         return r.status == "failed" ? .failed(r.error ?? "") : .imported(r.id)
     }
