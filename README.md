@@ -179,3 +179,13 @@ Checked with a test that runs two full imports around a totals file: after the f
 - A workout is already held when its ID came in an earlier file, or when the full import has one from the same source with the same start and end, to the second (source names are compared without the non-breaking spaces the feed writes). Such a workout takes the ID. Two sources' copies of one session are both kept. A newer full import's copy of a feed workout replaces it.
 - **State of Mind** entries (`MindImporter`) are kept by ID in `mind_entries`, with their kind, rating, classification, labels and associations. Each rating is also a reading of a new metric, Mood (from -1 to 1, in Mindfulness), so it can be charted and overlaid. An entry edited on the phone replaces the older copy. Entries carry no source, so their readings are credited to one device named State of Mind.
 - Checked against the real files and a copy of the database: every workout the full import already had was matched (20 across the two weeks), the four from after the export were added, one with its route, and reading both files again added nothing. Both mood entries were added once, and Mood is listed among the metrics.
+
+## Third brief, step 6: the feeds screen and the setup guide
+
+- **Ongoing feeds** (CONN-06A) shows the four feeds in one table: what each carries, its folder with Choose…, the time its data runs up to, and a status. The statuses are Up to date, Quiet for N days (no file in the folder has changed for two days or more), Paused, Not set up (no folder chosen, or no file has arrived in it yet; it links to the setup guide) and Folder not found.
+- Above the table, one line gives "Up to date as of" the time of whichever needed feed (Records or Totals) is furthest behind. If one is behind, the line says which and what stops there, and it says where the feeds join the full import.
+- **Recent imports** is one table for all four feeds, newest first. Each row has when, which feed, which file ("Week 50") and whether it was new or changed, what was added (records, hours, workouts or entries), what was already held or replaced, and the result. A file that couldn't be read has Try Again. A file in the wrong folder is not imported, and its row says what it is and links to the setup guide.
+- Header buttons: Setup Guide, Import Now and Pause (Resume while paused).
+- **Setup guide** (CONN-07) is plain text: the four automations and their settings, the settings all four share, and the eight metrics to untick in the Records automation.
+- The Records feed now records how far its data runs, as the other three already did.
+- `Seshat --feed-shots <folder>` draws the feeds screen, the same screen paused, and the setup guide, off screen.

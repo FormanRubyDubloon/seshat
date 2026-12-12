@@ -171,7 +171,7 @@ public enum FeedFolders {
         case .unknown:
             return "This isn't a Health Auto Export file, so it was left alone."
         case .kind:
-            return "This is \(contents.title), not \(FileContents.kind(feed).title). It was left where it is: check which folder each automation saves to."
+            return "This is \(contents.title) in the \(feed.title) folder. It was left where it is: check which folder each automation saves to."
         }
     }
 

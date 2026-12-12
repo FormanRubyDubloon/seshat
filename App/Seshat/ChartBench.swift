@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import SeshatCore
 
@@ -255,8 +256,26 @@ enum DashboardShots {
             FeedScreen.withoutScrolling = true
             model.sidebar = .connections
             model.connection = .feed
+            // Let the folders be looked at and their files handled first.
             try? await Task.sleep(for: .seconds(3))
-            DebugSnapshots.capture(to: folder.appendingPathComponent("feed.png"))
+            while model.feed?.busy == true { try? await Task.sleep(for: .seconds(1)) }
+            try? await Task.sleep(for: .seconds(1))
+            // Drawn off screen, so the pictures come out whether or not the screen is awake.
+            @MainActor func render(_ view: some View, _ name: String) {
+                let r = ImageRenderer(content: view.frame(width: 1100).background(Theme.background))
+                r.scale = 2
+                if let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                    try? rep.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name + ".png"))
+                }
+            }
+            if let feed = model.feed {
+                render(FeedScreen(feed: feed), "feed")
+                let was = feed.paused
+                feed.setPaused(true)
+                render(FeedScreen(feed: feed), "feed-paused")
+                feed.setPaused(was)
+                render(FeedSetupGuide(feed: feed), "setup-guide")
+            }
             NSApp.terminate(nil)
         }
     }

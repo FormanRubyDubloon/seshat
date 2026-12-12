@@ -11,7 +11,7 @@ struct ConnectionsView: View {
             List(selection: $model.connection) {
                 Section("Health data") {
                     item(.appleHealth, status: appleHealthStatus)
-                    item(.feed, status: model.feed.map { $0.folder == nil ? "Off" : $0.paused ? "Paused" : "On" } ?? "Off")
+                    item(.feed, status: model.feed.map { !$0.anyFolder ? "Off" : $0.paused ? "Paused" : "On" } ?? "Off")
                 }
                 Section("Later") {
                     ForEach([ConnectionItem.devices, .environment, .dna, .aiProvider]) { item($0, status: nil) }

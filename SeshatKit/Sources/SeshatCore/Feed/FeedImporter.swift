@@ -120,6 +120,10 @@ public enum FeedImporter {
                       records_held = ?, skipped = ? WHERE id = ?
                     """, arguments: [finished.timeIntervalSince1970, finished.timeIntervalSince(started), read,
                                      counts.added, counts.held, String(decoding: try JSONEncoder().encode(notes), as: UTF8.self), importID])
+                if let last = incoming.map(\.end).max() {
+                    try db.execute(sql: "UPDATE feeds SET data_up_to = max(coalesce(data_up_to, 0), ?) WHERE kind = ?",
+                                   arguments: [last, feed.rawValue])
+                }
             }
         } catch {
             try? database.pool.write { db in

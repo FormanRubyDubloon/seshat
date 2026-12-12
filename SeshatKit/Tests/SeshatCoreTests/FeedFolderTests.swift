@@ -109,7 +109,7 @@ private func put(_ data: Data, _ url: URL, ago: TimeInterval = 60) throws {
     let scanned = try FeedFolders.scan(database).map { (key($0.0.url), $0.1) }
     let out = Dictionary(uniqueKeysWithValues: scanned)
     guard case .refused(let a) = out[key(inRecords)] else { Issue.record("totals in records folder not refused"); return }
-    #expect(a.hasPrefix("This is a totals file, not a records file."))
+    #expect(a.hasPrefix("This is a totals file in the Records folder."))
     guard case .refused(let b) = out[key(daily)] else { Issue.record("daily summary not refused"); return }
     #expect(b.contains("Time Grouping to Hours"))
     guard case .refused(let c) = out[key(stray)] else { Issue.record("stray file not refused"); return }

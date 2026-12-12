@@ -8,7 +8,10 @@ import SeshatCore
 final class FeedModel {
     private(set) var feeds: [FeedRow] = []
     private(set) var paused = UserDefaults.standard.bool(forKey: "feedPaused")
-    private(set) var recent: [ImportRecord] = []
+    private(set) var states: [FeedState] = []
+    private(set) var rows: [FeedImportRow] = []
+    /// CONN-07 in place of CONN-06A.
+    var showingGuide = false
     private(set) var joinedAt: Date?
     private(set) var busy = false
     private(set) var folderError: String?
@@ -41,7 +44,8 @@ final class FeedModel {
 
     func reload() {
         feeds = (try? FeedFolders.all(in: database)) ?? []
-        recent = (try? FeedImporter.recent(in: database)) ?? []
+        states = (try? FeedFolders.states(in: database, paused: paused)) ?? []
+        rows = (try? FeedFolders.recentImports(in: database)) ?? []
         joinedAt = try? FeedImporter.joinedAt(in: database)
     }
 
@@ -54,11 +58,18 @@ final class FeedModel {
     func setPaused(_ on: Bool) {
         paused = on
         UserDefaults.standard.set(on, forKey: "feedPaused")
+        reload()
         watch()
     }
 
     /// Looks at every folder now, paused or not, and tries failed files again.
     func importNow() { scan(retryFailed: true) }
+
+    /// Reads one file again, whatever was made of it before.
+    func tryAgain(_ path: String) {
+        try? FeedFolders.forget(path, in: database)
+        scan(retryFailed: true)
+    }
 
     /// Watches the folders for changes, and looks every minute as well: iCloud Drive doesn't always
     /// report a file it brings down, and a file still arriving is left for the next look.
@@ -105,9 +116,10 @@ final class FeedModel {
                         }
                         await MainActor.run { self.reload() }
                     }
-                } catch {
+                } catch where FileManager.default.fileExists(atPath: folder.path) {
+                    // A folder that has gone is shown as "Folder not found" in the feeds table.
                     problem = "Seshat can't read the \(row.kind.title) folder: \(error.localizedDescription)"
-                }
+                } catch {}
             }
             await MainActor.run {
                 self.folderError = problem
@@ -120,16 +132,16 @@ final class FeedModel {
     }
 }
 
-/// CONN-06: the ongoing feed.
+/// CONN-06A: the ongoing feeds, or CONN-07, the setup guide.
 struct FeedView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         if let feed = model.feed {
-            FeedScreen(feed: feed)
+            if feed.showingGuide { FeedSetupGuide(feed: feed) } else { FeedScreen(feed: feed) }
         } else {
-            ContentUnavailableView("Ongoing feed", systemImage: "arrow.triangle.2.circlepath",
-                                   description: Text("The feed joins on to an Apple Health import. Import an export first."))
+            ContentUnavailableView("Ongoing feeds", systemImage: "arrow.triangle.2.circlepath",
+                                   description: Text("The feeds join on to an Apple Health import. Import an export first."))
         }
     }
 }
@@ -144,118 +156,154 @@ struct FeedScreen: View {
     }
 
     private var page: some View {
-            VStack(alignment: .leading, spacing: Theme.tileGap) {
-                HStack {
-                    Text("Ongoing feed").font(Theme.sectionTitle)
-                    Spacer()
-                    Button("Import Now") { feed.importNow() }.disabled(!feed.anyFolder || feed.busy)
-                    Button(feed.paused ? "Resume" : "Pause") { feed.setPaused(!feed.paused) }.disabled(!feed.anyFolder)
-                }
-                Text("New data arrives from the phone through Health Auto Export. Each of its automations saves to a folder of its own; the app watches them and handles each new or rewritten file by itself.")
-                    .font(Theme.body)
-                folders
-                if let e = feed.folderError {
-                    Text(e).font(Theme.caption).foregroundStyle(Theme.error)
-                }
-                HStack(alignment: .top, spacing: Theme.tileGap) {
-                    tile("Records feed", recordsStatus, recordsDetail)
-                    tile("Joined to the full import at", feed.joinedAt.map(Self.when) ?? "No import yet",
-                         "Older records in a feed file are matched and skipped")
-                }
-                recentTable
-                Text("Each file is checked against its folder by what it holds, not its name. A file of the wrong kind is left where it is and listed here with the reason. Records, Totals, Workouts and State of Mind files are all imported. After the last full import, steps, energy and the other running totals come from the Totals feed, by the hour. A file that fails is kept, and Import Now tries it again.")
-                    .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+        VStack(alignment: .leading, spacing: Theme.tileGap) {
+            HStack {
+                Text("Ongoing feeds").font(Theme.sectionTitle)
+                Spacer()
+                Button("Setup Guide") { feed.showingGuide = true }
+                Button("Import Now") { feed.importNow() }.disabled(!feed.anyFolder || feed.busy)
+                Button(feed.paused ? "Resume" : "Pause") { feed.setPaused(!feed.paused) }.disabled(!feed.anyFolder)
             }
-            .padding(Theme.screenPadding)
-    }
-
-    private var folders: some View {
-        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-            ForEach(FeedKind.allCases) { kind in
-                GridRow {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(kind.title + (kind.isNeeded ? "" : " (optional)"))
-                        Text(kind.carries).font(Theme.caption).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                    }
-                    .frame(width: 230, alignment: .leading)
-                    Text(feed.folder(kind).map(Self.shortPath) ?? "None chosen")
-                        .font(Theme.caption)
-                        .foregroundStyle(feed.folder(kind) == nil ? Theme.textSecondary : Theme.text)
-                        .lineLimit(1).truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10).padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line))
-                        .help(feed.folder(kind)?.path ?? "")
-                    Button("Choose…") { choose(kind) }
-                }
+            Text("New data arrives from the phone through Health Auto Export, as four feeds. Each saves to its own folder. The app watches the folders and imports a file when it is new or has changed.")
+                .font(Theme.body)
+            freshness
+            if let e = feed.folderError {
+                Text(e).font(Theme.caption).foregroundStyle(Theme.error)
             }
+            feedsTable
+            recentTable
         }
+        .padding(Theme.screenPadding)
     }
 
-    private var recordsStatus: String {
-        if feed.folder(.records) == nil { return "Not set up" }
-        if feed.busy { return "Importing" }
-        if feed.paused { return "Paused" }
-        if feed.recent.first(where: { $0.feed == FeedKind.records.rawValue })?.status == "failed" { return "Last file failed" }
-        return "Up to date"
-    }
+    // MARK: Freshness
 
-    private var recordsDetail: String {
-        guard let last = feed.recent.first(where: { $0.feed == FeedKind.records.rawValue && $0.status != "refused" }) else {
-            return feed.folder(.records) == nil ? "Choose the folder the Records automation saves to" : "No file yet"
-        }
-        return "Last file \(Self.when(Date(timeIntervalSince1970: last.started_at)))"
-    }
+    private var needed: [FeedState] { feed.states.filter { $0.kind.isNeeded } }
 
-    private func tile(_ label: String, _ value: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(Theme.caption).foregroundStyle(Theme.textSecondary)
-            Text(value).font(.system(size: 20, weight: .bold))
-            Text(detail).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+    private var freshness: some View {
+        let asOf = needed.compactMap(\.dataUpTo).min()
+        var lines: [String] = []
+        if let behind = needed.filter({ $0.status.isBehind }).min(by: { ($0.dataUpTo ?? .distantPast) < ($1.dataUpTo ?? .distantPast) }) {
+            lines.append("The \(behind.kind.title) feed is behind, so \(behind.kind.stopsThere).")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        for s in needed where s.status == .notSetUp {
+            lines.append("The \(s.kind.title) feed is not set up, so \(s.kind.stopsThere.replacingOccurrences(of: " stop there", with: "")) end at the full import.")
+        }
+        if feed.paused { lines.append("Importing is paused.") }
+        if let j = feed.joinedAt { lines.append("Joined to the full import at \(Self.when(j)).") }
+        return HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(asOf.map { "Up to date as of \(Self.when($0))" } ?? "No feed data yet").font(Theme.body.weight(.semibold))
+            Text(lines.joined(separator: " ")).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
         .padding(Theme.tilePadding)
+        .background(RoundedRectangle(cornerRadius: Theme.tileCorner).strokeBorder(Theme.line))
+    }
+
+    // MARK: Feeds
+
+    private var feedsTable: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Feeds").font(Theme.sectionTitle)
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
+                GridRow {
+                    Text("Feed"); Text("Carries"); Text("Folder"); Text("Data up to"); Text("Status")
+                }
+                .font(Theme.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
+                ForEach(feed.states) { s in
+                    Divider()
+                    GridRow {
+                        Text(s.kind.title).fontWeight(.semibold).frame(width: 100, alignment: .leading)
+                        Text(s.kind.carries).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 260, alignment: .leading)
+                        HStack(spacing: 6) {
+                            Text(s.folder.map(Self.shortPath) ?? "Not chosen")
+                                .foregroundStyle(s.folder == nil ? Theme.textSecondary : Theme.text)
+                                .lineLimit(1).truncationMode(.middle)
+                                .help(s.folder?.path ?? "")
+                            Button("Choose…") { choose(s.kind) }.buttonStyle(TextLinkStyle())
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(s.dataUpTo.map(Self.when) ?? "None yet").monospacedDigit()
+                        status(s).frame(width: 130, alignment: .leading)
+                    }
+                    .font(Theme.body)
+                }
+            }
+            Text("Records and Totals are both needed. Workouts and State of Mind can be left out.")
+                .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+        }
+        .padding(Theme.tilePadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: Theme.tileCorner).fill(Theme.card))
     }
+
+    @ViewBuilder private func status(_ s: FeedState) -> some View {
+        switch s.status {
+        case .notSetUp:
+            Button("Not set up") { feed.showingGuide = true }.buttonStyle(TextLinkStyle())
+                .help(s.folder == nil ? "Choose the folder this automation saves to." : "No file has arrived in this folder yet.")
+        case .folderNotFound:
+            Label("Folder not found", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.error)
+                .help("\(s.folder?.path ?? "") is not there. It may have been moved or renamed: choose it again.")
+        case .quiet:
+            Label(s.status.title, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+                .help(s.lastFile.map { "No file has changed in this folder since \(Self.when($0))." } ?? "")
+        case .paused:
+            Text("Paused").foregroundStyle(Theme.textSecondary)
+        case .upToDate:
+            Text("Up to date")
+        }
+    }
+
+    // MARK: Recent imports
 
     private var recentTable: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Recent imports").font(Theme.sectionTitle)
-            if feed.recent.isEmpty {
+            if feed.rows.isEmpty {
                 Text("No feed files imported yet.").font(Theme.body).foregroundStyle(Theme.textSecondary)
             } else {
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
                     GridRow {
-                        Text("When"); Text("Feed"); Text("File"); Text("Records added"); Text("Already had"); Text("Result")
+                        Text("When"); Text("Feed"); Text("File"); Text("Added"); Text("Already had or replaced"); Text("Result")
                     }
                     .font(Theme.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
-                    Divider()
-                    ForEach(feed.recent) { r in
+                    ForEach(feed.rows) { r in
+                        Divider()
                         GridRow {
-                            Text(Self.when(Date(timeIntervalSince1970: r.started_at)))
-                            Text(r.feed.flatMap(FeedKind.init(rawValue:))?.title ?? "Records")
-                            Text(URL(fileURLWithPath: r.file_path).lastPathComponent).lineLimit(1).truncationMode(.middle)
-                            Text(r.records_added.formatted()).monospacedDigit()
-                            Text(r.records_held.formatted()).monospacedDigit()
-                            result(r)
+                            Text(Self.when(Date(timeIntervalSince1970: r.record.started_at)))
+                            Text(r.feed.title)
+                            Text("\(r.fileTitle), \(r.isNew ? "new" : "changed")").help(r.record.file_path)
+                            Text(r.added).monospacedDigit()
+                            Text(r.heldOrReplaced).monospacedDigit()
+                            result(r).frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .font(Theme.body)
                     }
                 }
             }
+            Text("Health Auto Export keeps one file per week and rewrites it each day, so the same file is imported many times. Records and workouts already held are skipped. Hours in a totals file replace the same hours from before.")
+                .font(Theme.caption).foregroundStyle(Theme.textSecondary)
         }
         .padding(Theme.tilePadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: Theme.tileCorner).fill(Theme.card))
     }
 
-    @ViewBuilder private func result(_ r: ImportRecord) -> some View {
-        let notes = r.skippedItems.map { item in item.count.map { "\(item.what) (\($0.formatted()))" } ?? item.what }
-        switch r.status {
+    @ViewBuilder private func result(_ r: FeedImportRow) -> some View {
+        let notes = r.record.skippedItems.map { item in item.count.map { "\(item.what) (\($0.formatted()))" } ?? item.what }
+        switch r.record.status {
         case "failed":
-            Text("File could not be read").foregroundStyle(Theme.error).help(r.error ?? "")
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("File could not be read.").foregroundStyle(Theme.error).help(r.record.error ?? "")
+                if !r.superseded { Button("Try Again") { feed.tryAgain(r.record.file_path) }.buttonStyle(TextLinkStyle()) }
+            }
         case "refused":
-            Text("Not imported").foregroundStyle(Theme.error).help(r.reason ?? "")
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Not imported. " + (r.record.reason ?? "")).fixedSize(horizontal: false, vertical: true)
+                Button("Setup Guide") { feed.showingGuide = true }.buttonStyle(TextLinkStyle())
+            }
         case "running":
             Text("Importing")
         default:
@@ -290,5 +338,80 @@ struct FeedScreen: View {
             return "iCloud Drive › " + rest.joined(separator: " › ")
         }
         return (p as NSString).abbreviatingWithTildeInPath
+    }
+}
+
+/// CONN-07: how to set up Health Auto Export. Plain text: a placeholder until the phone app.
+struct FeedSetupGuide: View {
+    let feed: FeedModel
+
+    private let rows: [(String, String, String, String, String)] = [
+        ("Records", "Health Metrics", "Off", "Not used", "A folder named Records"),
+        ("Totals", "Health Metrics", "On", "Hours", "A folder named Totals"),
+        ("Workouts", "Workouts", "Not used", "Not used", "A folder named Workouts"),
+        ("State of Mind", "State of Mind", "Not used", "Not used", "A folder named Mind"),
+    ]
+
+    var body: some View {
+        if FeedScreen.withoutScrolling { page.frame(maxHeight: .infinity, alignment: .top) } else { ScrollView { page } }
+    }
+
+    private var page: some View {
+        VStack(alignment: .leading, spacing: Theme.tileGap) {
+            HStack(spacing: 4) {
+                Button("Ongoing feeds") { feed.showingGuide = false }.buttonStyle(TextLinkStyle())
+                Text("›  Setup guide").foregroundStyle(Theme.textSecondary)
+            }
+            .font(Theme.caption)
+            Text("Setting up Health Auto Export").font(Theme.sectionTitle)
+            Text("Create four automations on the phone with the settings below. Then choose each one's folder on the Ongoing feeds screen.")
+                .font(Theme.body)
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
+                GridRow {
+                    Text("Automation"); Text("Data Type"); Text("Summarize Data"); Text("Time Grouping"); Text("Save to")
+                }
+                .font(Theme.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
+                ForEach(rows, id: \.0) { r in
+                    Divider()
+                    GridRow {
+                        Text(r.0).fontWeight(.semibold); Text(r.1); Text(r.2); Text(r.3); Text(r.4)
+                    }
+                    .font(Theme.body)
+                }
+            }
+            .padding(Theme.tilePadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: Theme.tileCorner).fill(Theme.card))
+            block("The same for all four",
+                  "Export Format: JSON. Date Range: Week. Run once a day. Each automation saves to its own folder, in a place this Mac can see, such as iCloud Drive.")
+            block("In the Records automation, untick these eight metrics",
+                  "Step Count, Active Energy, Resting Energy, Walking + Running Distance, Flights Climbed, Apple Exercise Time, Apple Stand Time, Time in Daylight.",
+                  note: "They come from the Totals automation. Left ticked here, they make the file about fifty times larger.")
+        }
+        .padding(Theme.screenPadding)
+        .frame(maxWidth: 900, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func block(_ title: String, _ text: String, note: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(Theme.body.weight(.semibold))
+            Text(text).font(Theme.body).fixedSize(horizontal: false, vertical: true)
+            if let note { Text(note).font(Theme.caption).foregroundStyle(Theme.textSecondary) }
+        }
+        .padding(Theme.tilePadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Theme.tileCorner).fill(Theme.card))
+    }
+}
+
+/// A link-like button: blue text, dimmed while pressed. Drawn by SwiftUI itself, so it also shows
+/// in pictures taken off screen.
+struct TextLinkStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Color.accentColor)
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .contentShape(Rectangle())
     }
 }
