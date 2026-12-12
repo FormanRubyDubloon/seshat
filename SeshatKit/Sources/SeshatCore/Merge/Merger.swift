@@ -182,24 +182,28 @@ public enum Merger {
 
     private static func mergeDaily(measureID: Int64, devices: [Int64], sourceOf: [Int64: Int64], _ db: Database) throws {
         let rank = Dictionary(uniqueKeysWithValues: devices.enumerated().map { ($1, $0) })
-        // day start -> (rank, device, sum, count)
-        var best: [Int64: (rank: Int, device: Int64, sum: Double, count: Int)] = [:]
+        // A watch revises its estimate through the day and writes each revision as a record that
+        // starts at the same moment and ends later. Apple Health shows the latest, so the highest
+        // device's record that ends last is the day's value, not an average of the revisions.
+        struct Best { var rank: Int, device: Int64, id: Int64, end: Int64, value: Double }
+        var best: [Int64: Best] = [:]
         let cursor = try Row.fetchCursor(db, sql: """
-            SELECT device_id, start, value FROM records WHERE measure_id = ? AND typeof(value) IN ('real', 'integer')
+            SELECT device_id, start, end, value, id FROM records WHERE measure_id = ? AND typeof(value) IN ('real', 'integer')
             """, arguments: [measureID])
         while let row = try cursor.next() {
-            let device: Int64 = row[0], start: Int64 = row[1], value: Double = row[2]
+            let device: Int64 = row[0], start: Int64 = row[1], end: Int64 = row[2], value: Double = row[3], id: Int64 = row[4]
             guard let r = rank[device] else { continue }
             let day = dayStart(start)
+            let candidate = Best(rank: r, device: device, id: id, end: end, value: value)
             if let b = best[day] {
-                if r < b.rank { best[day] = (r, device, value, 1) } else if r == b.rank { best[day] = (r, device, b.sum + value, b.count + 1) }
+                if r < b.rank || (r == b.rank && (end > b.end || (end == b.end && id > b.id))) { best[day] = candidate }
             } else {
-                best[day] = (r, device, value, 1)
+                best[day] = candidate
             }
         }
-        let insert = try db.makeStatement(sql: "INSERT INTO merged (measure_id, start, end, value, source_id, device_id) VALUES (?,?,?,?,?,?)")
+        let insert = try db.makeStatement(sql: "INSERT INTO merged (measure_id, start, end, value, source_id, device_id, record_id) VALUES (?,?,?,?,?,?,?)")
         for (day, b) in best.sorted(by: { $0.key < $1.key }) {
-            try insert.execute(arguments: [measureID, day, dayEnd(day), b.sum / Double(b.count), sourceOf[b.device] ?? b.device, b.device])
+            try insert.execute(arguments: [measureID, day, dayEnd(day), b.value, sourceOf[b.device] ?? b.device, b.device, b.id])
         }
     }
 
