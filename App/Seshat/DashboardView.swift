@@ -73,6 +73,7 @@ struct DashboardScreen: View {
             Button { if let id = dash.addBoard() { startRename(id) } } label: { Image(systemName: "plus") }
                 .help("New board")
             Spacer(minLength: 20)
+            FreshnessLine()
             Picker("Range", selection: Binding(get: { dash.range }, set: { dash.range = $0 })) {
                 ForEach(ChartRange.allCases) { Text($0.rawValue).tag($0) }
             }

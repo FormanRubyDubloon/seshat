@@ -189,3 +189,10 @@ Checked with a test that runs two full imports around a totals file: after the f
 - **Setup guide** (CONN-07) is plain text: the four automations and their settings, the settings all four share, and the eight metrics to untick in the Records automation.
 - The Records feed now records how far its data runs, as the other three already did.
 - `Seshat --feed-shots <folder>` draws the feeds screen, the same screen paused, and the setup guide, off screen.
+
+## Third brief, step 7: freshness, the quiet-feed warning and the first-day mark
+
+- The Connections item and the screen are now called **Feeds**.
+- **Dashboard (DASH-01A):** a short line beside the range control, such as "Up to date as of today, 08:14". It opens Feeds. The time is the "data up to" time of Records or Totals, whichever is further behind (`Freshness`). If either is quiet (no file changed for two days) or its folder has gone, the line leads with a warning: "The Totals feed has been quiet for 2 days".
+- **Priorities (SETT-03B):** one line under the order table: days after the last full import use Apple Health's own totals for steps, energy and distance, so this order does not change them.
+- **The first day of a week's totals file (`FirstDayCheck`):** for each of the eight running totals, the first local day of each Totals file that falls after the join is marked "may be incomplete" on the metric screen when it is under three quarters of the median day of the eight weeks before. The figure is not repaired. Days a full import covers are never marked, so a newer full import clears the mark. Checked on a copy of the developer's data with the join moved back: the low first day the brief describes was marked for steps, and also for resting energy and flights climbed.

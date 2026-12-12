@@ -181,6 +181,12 @@ import GRDB
                 let v = try MergeCheck.value(identifier: "HKQuantityTypeIdentifierStepCount", dayStart: Merger.dayStart(key: d)!, db)
                 print("  steps \(d): \(v.map { String(Int($0.rounded())) } ?? "-")")
             }
+            // Step 7: first days of a week's file marked "may be incomplete", for all eight.
+            for id in TotalsImporter.identifiers.sorted() {
+                guard let mid = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [id]) else { continue }
+                let marked = try FirstDayCheck.incompleteDays(measureID: mid, db).map { $0.formatted(.iso8601.year().month().day()) }
+                print("  may be incomplete, \(id.replacingOccurrences(of: "HKQuantityTypeIdentifier", with: "")): \(marked)")
+            }
         }
     }
     try report("at the real join")

@@ -242,7 +242,7 @@ enum DashboardShots {
     }
 }
 
-/// `--feed-shots <folder>`: a picture of the Ongoing feed screen, then quits.
+/// `--feed-shots <folder>`: a picture of the Feeds screen, then quits.
 @MainActor enum FeedShots {
     static func startIfAsked(_ model: AppModel) {
         let args = ProcessInfo.processInfo.arguments
@@ -275,6 +275,10 @@ enum DashboardShots {
                 render(FeedScreen(feed: feed), "feed-paused")
                 feed.setPaused(was)
                 render(FeedSetupGuide(feed: feed), "setup-guide")
+                DashboardScreen.withoutScrolling = true
+                model.sidebar = .dashboard
+                try? await Task.sleep(for: .seconds(4))
+                if let dash = model.dashboard { render(DashboardScreen(dash: dash).environment(model).frame(height: 900), "dashboard") }
             }
             NSApp.terminate(nil)
         }

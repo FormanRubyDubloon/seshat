@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-/// Where each feed stands, as the Ongoing feeds screen shows it (third brief, CONN-06A).
+/// Where each feed stands, as the Feeds screen shows it (third brief, CONN-06A).
 public enum FeedStatus: Equatable, Sendable {
     case upToDate
     /// No file has changed in the folder for this many whole days.

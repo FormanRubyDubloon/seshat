@@ -37,6 +37,8 @@ final class FeedModel {
         watch()
     }
 
+    var freshness: Freshness { Freshness(states) }
+
     var anyFolder: Bool { feeds.contains { $0.folder != nil } }
     var isOn: Bool { anyFolder && !paused }
 
@@ -140,7 +142,7 @@ struct FeedView: View {
         if let feed = model.feed {
             if feed.showingGuide { FeedSetupGuide(feed: feed) } else { FeedScreen(feed: feed) }
         } else {
-            ContentUnavailableView("Ongoing feeds", systemImage: "arrow.triangle.2.circlepath",
+            ContentUnavailableView("Feeds", systemImage: "arrow.triangle.2.circlepath",
                                    description: Text("The feeds join on to an Apple Health import. Import an export first."))
         }
     }
@@ -158,7 +160,7 @@ struct FeedScreen: View {
     private var page: some View {
         VStack(alignment: .leading, spacing: Theme.tileGap) {
             HStack {
-                Text("Ongoing feeds").font(Theme.sectionTitle)
+                Text("Feeds").font(Theme.sectionTitle)
                 Spacer()
                 Button("Setup Guide") { feed.showingGuide = true }
                 Button("Import Now") { feed.importNow() }.disabled(!feed.anyFolder || feed.busy)
@@ -178,15 +180,14 @@ struct FeedScreen: View {
 
     // MARK: Freshness
 
-    private var needed: [FeedState] { feed.states.filter { $0.kind.isNeeded } }
-
     private var freshness: some View {
-        let asOf = needed.compactMap(\.dataUpTo).min()
+        let f = feed.freshness
+        let asOf = f.asOf
         var lines: [String] = []
-        if let behind = needed.filter({ $0.status.isBehind }).min(by: { ($0.dataUpTo ?? .distantPast) < ($1.dataUpTo ?? .distantPast) }) {
+        if let behind = f.behind.first {
             lines.append("The \(behind.kind.title) feed is behind, so \(behind.kind.stopsThere).")
         }
-        for s in needed where s.status == .notSetUp {
+        for s in f.notSetUp {
             lines.append("The \(s.kind.title) feed is not set up, so \(s.kind.stopsThere.replacingOccurrences(of: " stop there", with: "")) end at the full import.")
         }
         if feed.paused { lines.append("Importing is paused.") }
@@ -204,7 +205,6 @@ struct FeedScreen: View {
 
     private var feedsTable: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Feeds").font(Theme.sectionTitle)
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
                 GridRow {
                     Text("Feed"); Text("Carries"); Text("Folder"); Text("Data up to"); Text("Status")
@@ -359,12 +359,12 @@ struct FeedSetupGuide: View {
     private var page: some View {
         VStack(alignment: .leading, spacing: Theme.tileGap) {
             HStack(spacing: 4) {
-                Button("Ongoing feeds") { feed.showingGuide = false }.buttonStyle(TextLinkStyle())
+                Button("Feeds") { feed.showingGuide = false }.buttonStyle(TextLinkStyle())
                 Text("›  Setup guide").foregroundStyle(Theme.textSecondary)
             }
             .font(Theme.caption)
             Text("Setting up Health Auto Export").font(Theme.sectionTitle)
-            Text("Create four automations on the phone with the settings below. Then choose each one's folder on the Ongoing feeds screen.")
+            Text("Create four automations on the phone with the settings below. Then choose each one's folder on the Feeds screen.")
                 .font(Theme.body)
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
                 GridRow {
@@ -413,5 +413,37 @@ struct TextLinkStyle: ButtonStyle {
             .foregroundStyle(Color.accentColor)
             .opacity(configuration.isPressed ? 0.6 : 1)
             .contentShape(Rectangle())
+    }
+}
+
+/// DASH-01A: how fresh the data is, beside the dashboard's range control. Opens the Feeds screen.
+struct FreshnessLine: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let feed = model.feed, feed.anyFolder {
+            let f = feed.freshness
+            Button {
+                feed.showingGuide = false
+                model.connection = .feed
+                model.sidebar = .connections
+            } label: {
+                HStack(spacing: 6) {
+                    if let w = f.warning {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+                        Text("\(w). Up to date as of \(FeedScreen.when(f.asOf ?? Date())).")
+                    } else if let asOf = f.asOf {
+                        Text("Up to date as of \(FeedScreen.when(asOf).replacingOccurrences(of: "Today", with: "today"))")
+                    } else {
+                        Text("No feed data yet")
+                    }
+                }
+                .font(Theme.caption)
+                .foregroundStyle(f.warning == nil ? Theme.textSecondary : Theme.text)
+            }
+            .buttonStyle(.plain)
+            .help("Open Feeds")
+            .task { feed.reload() }
+        }
     }
 }

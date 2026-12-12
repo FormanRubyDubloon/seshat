@@ -40,7 +40,7 @@ enum ConnectionItem: String, Hashable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .appleHealth: "Apple Health import"
-        case .feed: "Ongoing feeds"
+        case .feed: "Feeds"
         case .devices: "Devices and services"
         case .environment: "Environment"
         case .dna: "DNA file"

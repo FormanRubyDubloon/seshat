@@ -49,11 +49,35 @@ struct MeasureScreen: View {
                 statTiles
                 MeasureChartView(chart: chart, style: model.chartStyle)
                     .tile()
+                if !incomplete.isEmpty { incompleteNote }
                 bottomTiles
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 14)
         }
+        .task(id: "\(m.id)-\(model.version(of: m.id))-\(model.mergeVersion)") { await loadIncomplete() }
+    }
+
+    // MARK: First day of a week's totals file
+
+    @State private var incomplete: [Date] = []
+
+    /// Days from the Totals feed that may be incomplete (third brief, section 6). Not repaired.
+    private var incompleteNote: some View {
+        let days = incomplete.map { $0.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) }
+        return Label {
+            Text("\(days.joined(separator: ", ")) may be incomplete. \(days.count == 1 ? "It is" : "Each is") the first day of a week's Totals file, which can leave out a record that began the evening before. A newer full import clears this.")
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+        }
+        .font(Theme.caption)
+    }
+
+    private func loadIncomplete() async {
+        guard FeedJoin.isRunningTotal(m.identifier), let db = model.database else { incomplete = []; return }
+        let id = m.id
+        incomplete = (try? await db.pool.read { try FirstDayCheck.incompleteDays(measureID: id, $0) }) ?? []
     }
 
     // MARK: Header
