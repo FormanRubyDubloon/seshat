@@ -330,6 +330,34 @@ public final class AppDatabase: Sendable {
                 try Summaries.buildAll(db)
             }
         }
+        m.registerMigration("v9-feeds") { db in
+            // Third brief, step 1. A folder for each of the four feeds, and every file seen in them
+            // with a mark of its contents, so a rewritten file is imported again and an unchanged
+            // one is not.
+            try db.execute(sql: """
+                CREATE TABLE feeds (
+                    kind TEXT PRIMARY KEY,              -- records, totals, workouts, mind
+                    folder TEXT,
+                    data_up_to INTEGER                  -- end of the newest data imported from it
+                );
+                INSERT INTO feeds (kind) VALUES ('records'), ('totals'), ('workouts'), ('mind');
+                CREATE TABLE feed_files (
+                    id INTEGER PRIMARY KEY,
+                    feed TEXT NOT NULL,
+                    path TEXT NOT NULL UNIQUE,
+                    size INTEGER NOT NULL,
+                    modified REAL NOT NULL,
+                    digest TEXT NOT NULL,               -- SHA-256 of the contents when last looked at
+                    contents TEXT,                      -- what the file turned out to hold
+                    result TEXT NOT NULL,               -- imported, refused, failed, waiting
+                    import_id INTEGER,
+                    seen_at REAL NOT NULL
+                );
+                ALTER TABLE imports ADD COLUMN feed TEXT;       -- which feed a feed file belongs to
+                ALTER TABLE imports ADD COLUMN reason TEXT;     -- why a file was not imported
+                UPDATE imports SET feed = 'records' WHERE kind = 'feed';
+                """)
+        }
         return m
     }
 }
