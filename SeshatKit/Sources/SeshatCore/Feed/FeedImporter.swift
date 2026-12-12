@@ -70,34 +70,6 @@ public enum FeedImporter {
 
     // MARK: Finding files
 
-    /// JSON files in the folder that haven't been imported as they are now, oldest first. A file that
-    /// failed is tried again only when asked, or once it changes.
-    public static func pending(in folder: URL, database: AppDatabase, retryFailed: Bool) throws -> [URL] {
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
-        let urls = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [])
-        // iCloud Drive may hold a file only as a placeholder until it's asked for.
-        for u in urls where u.lastPathComponent.hasPrefix(".") && u.pathExtension == "icloud" {
-            var name = u.deletingPathExtension().lastPathComponent
-            name.removeFirst()
-            try? FileManager.default.startDownloadingUbiquitousItem(at: folder.appendingPathComponent(name))
-        }
-        let done = try database.pool.read { db in
-            try ImportRecord.fetchAll(db, sql: "SELECT * FROM imports WHERE kind = 'feed' AND status != 'running' ORDER BY id")
-        }
-        var last: [String: ImportRecord] = [:]
-        for r in done { last[r.file_path] = r }
-        var out: [(URL, Date)] = []
-        for u in urls where u.pathExtension.lowercased() == "json" && !u.lastPathComponent.hasPrefix(".") {
-            let v = try? u.resourceValues(forKeys: Set(keys))
-            let size = Int64(v?.fileSize ?? 0), modified = v?.contentModificationDate ?? .distantPast
-            if let r = last[u.path], r.file_size == size, abs((r.file_modified ?? 0) - modified.timeIntervalSince1970) < 1 {
-                if !(retryFailed && r.status == "failed") { continue }
-            }
-            out.append((u, modified))
-        }
-        return out.sorted { $0.1 < $1.1 }.map(\.0)
-    }
-
     /// The date the full import's data runs to: the feed joins on from there.
     public static func joinedAt(in database: AppDatabase) throws -> Date? {
         try database.pool.read { db in
@@ -115,14 +87,19 @@ public enum FeedImporter {
 
     @discardableResult
     public static func importFile(_ url: URL, into database: AppDatabase) throws -> ImportRecord {
+        try importFile(url, feed: .records, into: database)
+    }
+
+    @discardableResult
+    public static func importFile(_ url: URL, feed: FeedKind, into database: AppDatabase) throws -> ImportRecord {
         let started = Date()
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         let size = Int64(values?.fileSize ?? 0)
         let modified = values?.contentModificationDate?.timeIntervalSince1970
         let importID: Int64 = try database.pool.write { db in
             try db.execute(sql: """
-                INSERT INTO imports (kind, file_path, file_size, file_modified, started_at, status) VALUES ('feed', ?, ?, ?, ?, 'running')
-                """, arguments: [url.path, size, modified, started.timeIntervalSince1970])
+                INSERT INTO imports (kind, feed, file_path, file_size, file_modified, started_at, status) VALUES ('feed', ?, ?, ?, ?, ?, 'running')
+                """, arguments: [feed.rawValue, url.path, size, modified, started.timeIntervalSince1970])
             return db.lastInsertedRowID
         }
         do {
@@ -143,6 +120,10 @@ public enum FeedImporter {
                       records_held = ?, skipped = ? WHERE id = ?
                     """, arguments: [finished.timeIntervalSince1970, finished.timeIntervalSince(started), read,
                                      counts.added, counts.held, String(decoding: try JSONEncoder().encode(notes), as: UTF8.self), importID])
+                if let last = incoming.map(\.end).max() {
+                    try db.execute(sql: "UPDATE feeds SET data_up_to = max(coalesce(data_up_to, 0), ?) WHERE kind = ?",
+                                   arguments: [last, feed.rawValue])
+                }
             }
         } catch {
             try? database.pool.write { db in
@@ -219,7 +200,7 @@ public enum FeedImporter {
         }
         var skipped: [SkippedItem] = []
         if totals > 0 {
-            skipped.append(SkippedItem(what: "Running totals (steps, energy, distance and the like) and stand hours, left to the full import.", count: totals))
+            skipped.append(SkippedItem(what: "Running totals (steps, energy, distance and the like) and stand hours, not stored: totals come from the Totals feed.", count: totals))
         }
         if blended > 0 { skipped.append(SkippedItem(what: "Readings credited to two sources at once.", count: blended)) }
         for (name, n) in unknown.sorted(by: { $0.key < $1.key }) {
@@ -323,7 +304,8 @@ public enum FeedImporter {
     }
 
     /// A full import takes over the feed's records up to its export date: copies it also holds are
-    /// dropped, and the rest are counted as its own, so the next feed file can't remove them.
+    /// dropped, and the rest are counted as its own, so the next feed file can't remove them. A
+    /// workout from the feed that the import also has (same device, start and end) gives way to it.
     static func handOver(toExport importID: Int64, _ db: Database) throws {
         guard let until = try Int64.fetchOne(db, sql: "SELECT export_date FROM imports WHERE id = ?", arguments: [importID]) else { return }
         try db.execute(sql: """
@@ -333,7 +315,10 @@ public enum FeedImporter {
                           AND o.device_id = r.device_id AND o.import_id = ?);
             UPDATE records SET import_id = ?
             WHERE import_id IN (SELECT id FROM imports WHERE kind = 'feed') AND start < ?;
-            """, arguments: [until, importID, importID, until])
+            DELETE FROM workouts AS w
+            WHERE w.origin = 'feed' AND EXISTS (SELECT 1 FROM workouts o WHERE o.import_id = ? AND o.id != w.id
+                AND o.device_id = w.device_id AND abs(o.start - w.start) <= 1 AND abs(o.end - w.end) <= 1);
+            """, arguments: [until, importID, importID, until, importID])
     }
 
     // MARK: Helpers

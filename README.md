@@ -138,3 +138,61 @@ Chart benchmark: `App/build/Build/Products/Release/Seshat.app/Contents/MacOS/Ses
 - **The chart's hover card** gives the time on a line of its own (a record's time, or the hour a point covers), so it is never cut short.
 - `Seshat --step6-shots <folder>` pictures the check screen and a chart with each watch on its own line and the hover card.
 - **Older days and a travel day (pass criteria, section 3):** steps on a day from the oldest phone, on the day that phone was replaced, and just after WHOOP started all match Apple Health. The day checked in another time zone (Bogotá, six hours behind) matches too: the Health app on the phone, now back in the UK, shows that day by the phone's current time zone, as this app does by the Mac's. It would differ if the phone were read in another zone; the brief records it rather than passing or failing it.
+
+## Third brief, step 1: a folder for each feed
+
+Health Auto Export names every automation's files the same way (`HealthAutoExport-2026-50.json`, one a week, rewritten each day), so each of the four feeds (Records, Totals, Workouts, State of Mind) has a folder of its own, chosen on the Ongoing feed screen. The one folder of the first feed becomes the Records folder.
+
+- **New and changed files.** `feed_files` keeps a SHA-256 of each file's contents. A file is read again only when its contents change; a new date on the same contents is noted and left. A file changed in the last 5 seconds, or one iCloud Drive hasn't finished bringing down, waits for the next look (the folder watcher, or the once-a-minute check).
+- **The right kind for its folder.** `FeedFileKind` reads a file as a stream and decides by what it holds, never its name: a metrics file with any row off the hour is Records; one with every row on the hour is Totals; one with every row at midnight is a daily summary; a workouts or state of mind section makes it Workouts or State of Mind. A file of the wrong kind, a daily summary ("set Time Grouping to Hours") or a file that isn't Health Auto Export's is not imported, is left where it is, and is listed with the reason.
+- **Only Records is imported so far.** Files in the other three folders are checked and kept; their importers come in later steps, and they are read then without needing to change.
+- Checked against the real files of the four automations and a copy of the database: each file is recognised as its own kind; an unchanged file and a touched one are passed over; a rewritten week-50 file is picked up and imported again in under a second; a totals file in the Records folder is refused and left in place.
+
+## Third brief, step 2: reading a totals file
+
+`TotalsImporter` reads a Totals feed file (Summarize Data on, grouped by hour) into `feed_totals`, one row per metric and hour.
+
+- Only the eight running totals are read: steps, active and resting energy, walking and running distance, flights, stand time, exercise time and time in daylight. Every other metric in the file is counted in a note and left to the Records feed.
+- Each row's time and offset give the hour's start in UTC. The unit is read from the file and converted to the one the app keeps (energy arrives in kJ and is kept in kcal). The blended source on a row is ignored, and no device is made for it.
+- An hour already held takes the newest file's figure, the unfinished current hour included. "Already had" counts hours whose figure didn't change; "Records added" counts hours stored or replaced. An hour an earlier copy of the same week held and the rewritten copy no longer has is removed.
+- A records file's running totals are still not stored.
+- The hours aren't used in charts or totals yet: joining them to the app's own merge is step 3.
+- Checked against the real totals files and a copy of the database: the two weeks stored about 500 hours each across the eight metrics; the same file read again changed nothing; week 50 rewritten with one more day added that day's hours and left the rest as they were.
+
+## Third brief, step 3: joining totals to history
+
+For the eight running totals, the main line is the app's own merge up to the join point (the end of the last full import) and the Totals feed's hours after it (`FeedJoin`). Every merge of a running total ends by replacing its pieces from the join on with the feed's hours, marked as "Apple Health totals"; a piece crossing the join keeps only its part before it. The summaries are built from that merge, so a chart reads as one line across the join, and after it the finest detail is an hour. Per-source and per-device lines stop at the join. A day's detail on the check screen lists the feed's hours as "Apple Health totals". Importing a totals file re-merges and rebuilds the summaries of the metrics it holds.
+
+- **The join day goes to the feed whole.** The brief has the feed take over at the hour holding the join point. But an export lacks whatever reaches Apple Health after it is made, and on the real join day that was over a third of the day's steps: the band writes a day's steps as one record, late. So when the feed has the join day's earlier hours, it takes over from that day's local midnight, and the join day matches Apple Health. Without them, it takes over at the join hour as the brief says.
+- **Checked on a copy of the database** against the developer's Health app figures, at the real join and with the join moved back six days: the join days match exactly, and other feed days are within one step, except two within 1% and the Monday a week's file starts on, which comes out low as section 2 of the brief warns (flagged in step 7, not repaired).
+- **The hours a totals file leaves out are not missing data.** For every one of the eight metrics, each day before the join from the feed matches the app's own merge, and no hour the feed leaves out has anything in the app's own merge, except for steps where the band's day-long records fall into different hours.
+
+## Third brief, step 4: a newer full import moves the join
+
+The join point is the latest export date among full imports, the one being finished included: an import merges before it marks itself finished, so its own merge already joins at its own end. The feed's hours before the new join stay in `feed_totals` and are left out of every total (the day detail still lists them, counted as 0). Those days go back to the app's own merge, and each source and device has its own line on them again. The new join day is the feed's whole, as in step 3, when the feed has that day's earlier hours.
+
+Checked with a test that runs two full imports around a totals file: after the first, the days from the first export's end read the feed's figures and have no per-source lines; after the newer export, the days it covers read the app's own merge and have their per-source lines back, the new join day and later read the feed, and every feed hour is still stored.
+
+## Third brief, step 5: Workouts and State of Mind files
+
+- **Workouts** (`WorkoutsImporter`) go into the workouts table the full import fills, with Health Auto Export's ID (`hae_id`) and where they came from (`origin`, import or feed), so they show in the events lane above every chart. Each keeps its name as Health's activity type ("Outdoor Walk" becomes Walking), its source, start, end, duration, active energy in kcal, distance in km, a route where the source recorded one (into `routes` and `route_points`), and the whole entry, heart rate and metadata included, as JSON.
+- A workout is already held when its ID came in an earlier file, or when the full import has one from the same source with the same start and end, to the second (source names are compared without the non-breaking spaces the feed writes). Such a workout takes the ID. Two sources' copies of one session are both kept. A newer full import's copy of a feed workout replaces it.
+- **State of Mind** entries (`MindImporter`) are kept by ID in `mind_entries`, with their kind, rating, classification, labels and associations. Each rating is also a reading of a new metric, Mood (from -1 to 1, in Mindfulness), so it can be charted and overlaid. An entry edited on the phone replaces the older copy. Entries carry no source, so their readings are credited to one device named State of Mind.
+- Checked against the real files and a copy of the database: every workout the full import already had was matched (20 across the two weeks), the four from after the export were added, one with its route, and reading both files again added nothing. Both mood entries were added once, and Mood is listed among the metrics.
+
+## Third brief, step 6: the feeds screen and the setup guide
+
+- **Ongoing feeds** (CONN-06A) shows the four feeds in one table: what each carries, its folder with Choose…, the time its data runs up to, and a status. The statuses are Up to date, Quiet for N days (no file in the folder has changed for two days or more), Paused, Not set up (no folder chosen, or no file has arrived in it yet; it links to the setup guide) and Folder not found.
+- Above the table, one line gives "Up to date as of" the time of whichever needed feed (Records or Totals) is furthest behind. If one is behind, the line says which and what stops there, and it says where the feeds join the full import.
+- **Recent imports** is one table for all four feeds, newest first. Each row has when, which feed, which file ("Week 50") and whether it was new or changed, what was added (records, hours, workouts or entries), what was already held or replaced, and the result. A file that couldn't be read has Try Again. A file in the wrong folder is not imported, and its row says what it is and links to the setup guide.
+- Header buttons: Setup Guide, Import Now and Pause (Resume while paused).
+- **Setup guide** (CONN-07) is plain text: the four automations and their settings, the settings all four share, and the eight metrics to untick in the Records automation.
+- The Records feed now records how far its data runs, as the other three already did.
+- `Seshat --feed-shots <folder>` draws the feeds screen, the same screen paused, and the setup guide, off screen.
+
+## Third brief, step 7: freshness, the quiet-feed warning and the first-day mark
+
+- The Connections item and the screen are now called **Feeds**.
+- **Dashboard (DASH-01A):** a short line beside the range control, such as "Up to date as of today, 08:14". It opens Feeds. The time is the "data up to" time of Records or Totals, whichever is further behind (`Freshness`). If either is quiet (no file changed for two days) or its folder has gone, the line leads with a warning: "The Totals feed has been quiet for 2 days".
+- **Priorities (SETT-03B):** one line under the order table: days after the last full import use Apple Health's own totals for steps, energy and distance, so this order does not change them.
+- **The first day of a week's totals file (`FirstDayCheck`):** for each of the eight running totals, the first local day of each Totals file that falls after the join is marked "may be incomplete" on the metric screen when it is under three quarters of the median day of the eight weeks before. The figure is not repaired. Days a full import covers are never marked, so a newer full import clears the mark. Checked on a copy of the developer's data with the join moved back: the low first day the brief describes was marked for steps, and also for resting energy and flights climbed.

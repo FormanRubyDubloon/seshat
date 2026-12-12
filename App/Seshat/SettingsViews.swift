@@ -111,6 +111,8 @@ struct PrioritiesView: View {
                         Text("tab.")
                     }
                     .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    Text("Days after the last full import use Apple Health's own totals for steps, energy and distance, so this order does not change them.")
+                        .font(Theme.caption).foregroundStyle(Theme.textSecondary)
                 }
                 .tile()
 

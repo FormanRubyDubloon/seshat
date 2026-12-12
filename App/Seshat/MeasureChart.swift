@@ -136,13 +136,16 @@ struct MeasureChartView: View {
                     .lineStyle(StrokeStyle(lineWidth: Theme.chartLineWidth, lineCap: .round, lineJoin: .round, dash: [6, 5]))
                 gapMarks(chart.visibleOverlay, color: Theme.chartSecond, base: 900_000_000)
             }
-            if let p = pointerPoint {
-                RuleMark(x: .value("Pointer", p.0.date))
+            if let h = hovered {
+                RuleMark(x: .value("Pointer", h.date))
                     .foregroundStyle(Theme.textSecondary)
                     .lineStyle(StrokeStyle(lineWidth: 1))
-                PointMark(x: .value("Pointer", p.0.date), y: .value("Value", p.0.value))
-                    .foregroundStyle(Theme.chartFirst)
-                    .symbolSize(40)
+                // A dot on every line on show, each at its own point.
+                ForEach(h.rows) { r in
+                    PointMark(x: .value("Pointer", r.point.date), y: .value("Value", r.plotted))
+                        .foregroundStyle(r.color)
+                        .symbolSize(40)
+                }
             }
         }
         .chartXScale(domain: chart.domain)
@@ -188,10 +191,10 @@ struct MeasureChartView: View {
                     .simultaneousGesture(pinchGesture(frame: frame))
                     .onAppear { updatePlot(frame) }
                     .onChange(of: frame) { updatePlot(frame) }
-                if let p = pointerPoint, let x = proxy.position(forX: p.0.date) {
+                if let h = hovered, let x = proxy.position(forX: h.date) {
                     let px = frame.minX + x
                     let onLeft = px > frame.minX + frame.width * 0.62
-                    callout(p.0, source: p.1)
+                    callout(h.date, h.rows)
                         .fixedSize()
                         .frame(width: 1, alignment: onLeft ? .trailing : .leading)
                         .offset(x: onLeft ? px - 11 : px + 10, y: frame.minY + 8)
@@ -236,9 +239,9 @@ struct MeasureChartView: View {
         return true
     }
 
-    private var pointerPoint: (ChartPoint, String?)? {
+    private var hovered: (date: Date, rows: [ChartModel.HoverRow])? {
         guard let d = chart.pointer else { return nil }
-        return chart.nearest(to: d)
+        return chart.hover(at: d)
     }
 
     private var overlayTicks: [Double] {
@@ -252,19 +255,33 @@ struct MeasureChartView: View {
         if abs(chart.plotWidth - rounded.width) >= 1 { chart.plotWidth = rounded.width }
     }
 
-    private func callout(_ p: ChartPoint, source: String?) -> some View {
+    /// The hover card: the moment, then each data set on show with its colour, name and value.
+    /// With one data set, its value is the card's large figure, as before.
+    private func callout(_ date: Date, _ rows: [ChartModel.HoverRow]) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(Format.pointDate(p.date, chart.resolution)).font(Theme.caption).foregroundStyle(Theme.textSecondary)
-            if let time = Format.pointTime(p.date, chart.resolution) {
+            Text(Format.pointDate(date, chart.resolution)).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+            if let time = Format.pointTime(date, chart.resolution) {
                 Text(time).font(Theme.caption).foregroundStyle(Theme.textSecondary).monospacedDigit()
             }
-            Text(Format.value(p.value, chart.measure, chart.resolution)).font(.system(size: 15, weight: .semibold)).monospacedDigit()
-            if let source, chart.measure.sourceCount > 1 {
-                Text(source).font(Theme.caption).foregroundStyle(Theme.textSecondary)
-            }
-            if let over = chart.overlay, let o = chart.nearestOverlay(to: p.date) {
-                Text("\(over.name): \(Format.value(o.value, over, chart.resolution))")
-                    .font(Theme.caption).foregroundStyle(Theme.chartSecond)
+            if rows.count == 1, let r = rows.first {
+                Text(Format.value(r.point.value, r.measure, chart.resolution)).font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                if let name = r.id == "main" ? r.detail : r.name {
+                    Text(name).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                }
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 3) {
+                    ForEach(rows) { r in
+                        GridRow {
+                            swatch(r)
+                            Text([r.name ?? chart.measure.name, r.detail].compactMap { $0 }.joined(separator: " · "))
+                                .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                            Text(Format.value(r.point.value, r.measure, chart.resolution))
+                                .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                                .gridColumnAlignment(.trailing)
+                        }
+                    }
+                }
+                .padding(.top, 3)
             }
         }
         .lineLimit(1)
@@ -274,6 +291,16 @@ struct MeasureChartView: View {
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line))
         .shadow(color: .black.opacity(0.18), radius: 7, y: 4)
+    }
+
+    @ViewBuilder private func swatch(_ r: ChartModel.HoverRow) -> some View {
+        if r.dashed {
+            Path { p in p.move(to: CGPoint(x: 0, y: 1)); p.addLine(to: CGPoint(x: 12, y: 1)) }
+                .stroke(r.color, style: StrokeStyle(lineWidth: 2, dash: [3, 2]))
+                .frame(width: 12, height: 2)
+        } else {
+            Circle().fill(r.color).frame(width: 8, height: 8).frame(width: 12)
+        }
     }
 
     // MARK: Gestures

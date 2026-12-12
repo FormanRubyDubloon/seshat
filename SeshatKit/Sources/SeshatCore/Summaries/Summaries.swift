@@ -88,6 +88,8 @@ public enum Summaries {
             """, arguments: [measureID, measureID]))
         // Devices left out ("Used" off on the device or its source) are left out of every line.
         let used = Set(try SourceOrder.flatOrder(db))
+        // A running total's per-source lines end where the Totals feed takes over.
+        let cut: Int64 = FeedJoin.isRunningTotal(identifier) ? (try FeedJoin.joinHour(db) ?? .max) : .max
         let cursor = try Row.fetchCursor(db, sql: "SELECT device_id, start, end, value FROM records WHERE measure_id = ?", arguments: [measureID])
         while let row = try cursor.next() {
             let device: Int64 = row[0], start: Int64 = row[1], end: Int64 = row[2]
@@ -101,7 +103,10 @@ public enum Summaries {
                     perSource[line, default: [:]][hour(start), default: Bucket()].add(v, weight: 1, source: source)
                 case .total:
                     guard let v = row[3] as Double? else { continue }
-                    spread(v, start, end, source) { h, part in perSource[line, default: [:]][h, default: Bucket()].add(part, weight: part, source: source) }
+                    guard start < cut else { continue }
+                    spread(v, start, end, source) { h, part in
+                        if h < cut { perSource[line, default: [:]][h, default: Bucket()].add(part, weight: part, source: source) }
+                    }
                 case .category:
                     if identifier == sleepIdentifier {
                         // Hours asleep, put on the hour the stretch ends, so a night counts for the morning it ends.

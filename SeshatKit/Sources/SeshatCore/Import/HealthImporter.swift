@@ -341,6 +341,9 @@ public struct ImportRecord: Codable, FetchableRecord, TableRecord, Sendable, Ide
     public var error: String?
     public var seconds: Double?
     public var file_modified: Double?
+    /// Which feed a feed file belongs to, and why it was not imported when it wasn't.
+    public var feed: String?
+    public var reason: String?
 
     public var skippedItems: [SkippedItem] {
         guard let skipped else { return [] }

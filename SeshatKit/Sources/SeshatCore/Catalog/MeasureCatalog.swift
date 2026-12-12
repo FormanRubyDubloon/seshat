@@ -154,6 +154,8 @@ public enum MeasureCatalog {
         add(c("HeadphoneAudioExposureEvent"), "Headphone notifications", "Hearing", .category)
         // Mindfulness and other events
         add(c("MindfulSession"), "Mindful minutes", "Mindfulness", .category)
+        // From the State of Mind feed: each entry's rating, from -1 (very unpleasant) to 1 (very pleasant).
+        add(MindImporter.identifier, "Mood", "Mindfulness", .reading)
         add(c("HandwashingEvent"), "Handwashing", "Other", .category)
         add(c("ToothbrushingEvent"), "Toothbrushing", "Other", .category)
         add("HKCorrelationTypeIdentifierFood", "Food", "Nutrition", .correlation)

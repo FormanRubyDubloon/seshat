@@ -330,6 +330,68 @@ public final class AppDatabase: Sendable {
                 try Summaries.buildAll(db)
             }
         }
+        m.registerMigration("v9-feeds") { db in
+            // Third brief, step 1. A folder for each of the four feeds, and every file seen in them
+            // with a mark of its contents, so a rewritten file is imported again and an unchanged
+            // one is not.
+            try db.execute(sql: """
+                CREATE TABLE feeds (
+                    kind TEXT PRIMARY KEY,              -- records, totals, workouts, mind
+                    folder TEXT,
+                    data_up_to INTEGER                  -- end of the newest data imported from it
+                );
+                INSERT INTO feeds (kind) VALUES ('records'), ('totals'), ('workouts'), ('mind');
+                CREATE TABLE feed_files (
+                    id INTEGER PRIMARY KEY,
+                    feed TEXT NOT NULL,
+                    path TEXT NOT NULL UNIQUE,
+                    size INTEGER NOT NULL,
+                    modified REAL NOT NULL,
+                    digest TEXT NOT NULL,               -- SHA-256 of the contents when last looked at
+                    contents TEXT,                      -- what the file turned out to hold
+                    result TEXT NOT NULL,               -- imported, refused, failed, waiting
+                    import_id INTEGER,
+                    seen_at REAL NOT NULL
+                );
+                ALTER TABLE imports ADD COLUMN feed TEXT;       -- which feed a feed file belongs to
+                ALTER TABLE imports ADD COLUMN reason TEXT;     -- why a file was not imported
+                UPDATE imports SET feed = 'records' WHERE kind = 'feed';
+                """)
+        }
+        m.registerMigration("v10-feed-totals") { db in
+            // Third brief, step 2. Apple Health's own hourly totals for the eight running totals,
+            // from the Totals feed. One row per metric and hour; the newest file's figure wins.
+            try db.execute(sql: """
+                CREATE TABLE feed_totals (
+                    measure_id INTEGER NOT NULL,
+                    hour INTEGER NOT NULL,              -- the hour's start, UTC seconds
+                    value REAL NOT NULL,                -- in the measure's own unit
+                    import_id INTEGER NOT NULL,         -- the file it came from
+                    PRIMARY KEY (measure_id, hour)
+                ) WITHOUT ROWID;
+                """)
+        }
+        m.registerMigration("v11-feed-workouts-mind") { db in
+            // Third brief, step 5. Workouts from the feed carry Health Auto Export's ID and say where
+            // they came from; State of Mind entries are kept by their ID.
+            try db.execute(sql: """
+                ALTER TABLE workouts ADD COLUMN hae_id TEXT;
+                ALTER TABLE workouts ADD COLUMN origin TEXT NOT NULL DEFAULT 'import';    -- import or feed
+                CREATE UNIQUE INDEX workouts_hae_id ON workouts(hae_id) WHERE hae_id IS NOT NULL;
+                CREATE TABLE mind_entries (
+                    id TEXT PRIMARY KEY,                -- Health Auto Export's ID
+                    kind TEXT NOT NULL,                 -- momentary_emotion or daily_mood
+                    start INTEGER NOT NULL,
+                    end INTEGER NOT NULL,
+                    valence REAL NOT NULL,              -- -1 to 1
+                    classification TEXT,
+                    labels TEXT,                        -- JSON lists
+                    associations TEXT,
+                    record_id INTEGER,                  -- its rating in records, as the Mood metric
+                    import_id INTEGER NOT NULL
+                );
+                """)
+        }
         return m
     }
 }
