@@ -60,6 +60,7 @@ public enum Devices {
         try refreshCounts(db)
         try classify(db)
         try SourceOrder.ensureSources(db)
+        try KeptApart.sync(db)
     }
 
     /// After a feed file: counts and dates, and a kind and source for any device seen for the first
@@ -74,10 +75,11 @@ public enum Devices {
 
     /// Records, workouts and correlations per device, with the first and last dates among them.
     static func refreshCounts(_ db: Database) throws {
+        let mine = try KeptApart.exists(db) ? "WHERE \(KeptApart.notMirrored)" : ""
         try db.execute(sql: """
             UPDATE devices SET record_count = 0, first = NULL, last = NULL;
             WITH items(device_id, n, f, l) AS (
-                SELECT device_id, sum(record_count), min(first), max(last) FROM measure_devices GROUP BY device_id
+                SELECT device_id, sum(record_count), min(first), max(last) FROM measure_devices \(mine) GROUP BY device_id
                 UNION ALL SELECT device_id, count(*), min(start), max(end) FROM workouts GROUP BY device_id
                 UNION ALL SELECT device_id, count(*), min(start), max(end) FROM correlations GROUP BY device_id
             ), totals AS (

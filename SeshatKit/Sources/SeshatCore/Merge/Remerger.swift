@@ -79,6 +79,7 @@ public final class Remerger: @unchecked Sendable {
                            onMerged: ((Int64, Progress) -> Void)? = nil,
                            shouldRestart: () -> Bool = { false }) throws {
         let ids = try database.pool.write { db -> [Int64] in
+            try KeptApart.sync(db)
             // Metrics that no longer have records keep nothing.
             try db.execute(sql: "DELETE FROM merged WHERE measure_id NOT IN (SELECT measure_id FROM measure_devices)")
             try db.execute(sql: "DELETE FROM summaries WHERE measure_id NOT IN (SELECT measure_id FROM measure_devices)")

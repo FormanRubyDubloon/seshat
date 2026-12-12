@@ -52,21 +52,33 @@ public enum FeedJoin {
     /// merge of a running total.
     static func apply(measureID: Int64, _ db: Database) throws {
         guard let h = try joinHour(db) else { return }
-        // A piece reaching across the join hour keeps only its part before it.
-        try db.execute(sql: """
-            UPDATE merged SET value = value * (? - start) * 1.0 / (end - start), end = ?
-            WHERE measure_id = ? AND start < ? AND end > ?
-            """, arguments: [h, h, measureID, h, h])
-        try db.execute(sql: "DELETE FROM merged WHERE measure_id = ? AND start >= ?", arguments: [measureID, h])
+        try cut(measureID: measureID, at: h, db)
         try db.execute(sql: """
             INSERT INTO merged (measure_id, start, end, value, source_id)
             SELECT measure_id, hour, hour + 3600, value, ? FROM feed_totals WHERE measure_id = ? AND hour >= ?
             """, arguments: [appleHealthSource, measureID, h])
     }
 
+    /// Ends the merge at the join hour, for a metric kept apart from a running total: the feed's
+    /// hours after it are Apple Health's merge of every source, and can't be split.
+    static func cut(measureID: Int64, _ db: Database) throws {
+        guard let h = try joinHour(db) else { return }
+        try cut(measureID: measureID, at: h, db)
+    }
+
+    private static func cut(measureID: Int64, at h: Int64, _ db: Database) throws {
+        // A piece reaching across the join hour keeps only its part before it.
+        try db.execute(sql: """
+            UPDATE merged SET value = value * (? - start) * 1.0 / (end - start), end = ?
+            WHERE measure_id = ? AND start < ? AND end > ?
+            """, arguments: [h, h, measureID, h, h])
+        try db.execute(sql: "DELETE FROM merged WHERE measure_id = ? AND start >= ?", arguments: [measureID, h])
+    }
+
     /// Re-merges and rebuilds the summaries of the running totals the feed holds hours for.
     public static func refresh(_ db: Database) throws {
-        for id in try Int64.fetchAll(db, sql: "SELECT DISTINCT measure_id FROM feed_totals") {
+        let ids = Set(try Int64.fetchAll(db, sql: "SELECT DISTINCT measure_id FROM feed_totals"))
+        for id in ids.union(try KeptApart.children(of: ids, db)).sorted() {
             try Merger.merge(measureID: id, db)
             try Summaries.build(measureID: id, db)
         }

@@ -70,7 +70,8 @@ public enum Summaries {
 
     static func build(measureID: Int64, _ db: Database, cache: inout CalendarCache, clear: Bool) throws {
         guard let m = try Row.fetchOne(db, sql: "SELECT identifier, kind FROM measures WHERE id = ?", arguments: [measureID]) else { return }
-        let identifier: String = m["identifier"]
+        let identifier = KeptApart.base(m["identifier"])
+        let scope = try KeptApart.scope(measureID: measureID, db)
         let kind = MeasureKind(rawValue: m["kind"]) ?? .reading
         guard kind != .correlation else { return }
         if clear { try db.execute(sql: "DELETE FROM summaries WHERE measure_id = ?", arguments: [measureID]) }
@@ -87,10 +88,10 @@ public enum Summaries {
                                   GROUP BY d2.source_id HAVING count(*) > 1)
             """, arguments: [measureID, measureID]))
         // Devices left out ("Used" off on the device or its source) are left out of every line.
-        let used = Set(try SourceOrder.flatOrder(db))
+        let used = Set(try SourceOrder.flatOrder(db)).subtracting(scope.leftOut)
         // A running total's per-source lines end where the Totals feed takes over.
         let cut: Int64 = FeedJoin.isRunningTotal(identifier) ? (try FeedJoin.joinHour(db) ?? .max) : .max
-        let cursor = try Row.fetchCursor(db, sql: "SELECT device_id, start, end, value FROM records WHERE measure_id = ?", arguments: [measureID])
+        let cursor = try Row.fetchCursor(db, sql: "SELECT device_id, start, end, value FROM records WHERE measure_id = ?", arguments: [scope.records])
         while let row = try cursor.next() {
             let device: Int64 = row[0], start: Int64 = row[1], end: Int64 = row[2]
             guard used.contains(device) else { continue }

@@ -67,6 +67,10 @@ final class ChartModel {
     private(set) var overlayDomain: ClosedRange<Double> = 0...1
     private(set) var stats: MeasureStats?
     private(set) var sources: [PriorityRow] = []
+    /// Sources kept apart from this metric, each a metric of its own.
+    private(set) var apart: Set<Int64> = []
+    /// For a running total, where the Totals feed takes over: Apple Health's totals from then on.
+    private(set) var joinDate: Date?
     /// The devices of each combined source that recorded this metric, in their inner order.
     private(set) var devicesOf: [Int64: [LineDevice]] = [:]
 
@@ -114,6 +118,10 @@ final class ChartModel {
 
     private func loadSources() {
         sources = (try? Merger.priorities(measureID: measure.id, in: database)) ?? []
+        apart = (try? KeptApart.sources(measureID: measure.id, in: database)) ?? []
+        joinDate = FeedJoin.isRunningTotal(measure.type)
+            ? (try? database.pool.read { db in try FeedJoin.joinHour(db) }).flatMap { $0 }.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            : nil
         devicesOf = ((try? SourceOrder.combinedDevices(measureID: measure.id, in: database)) ?? [:])
             .mapValues { $0.map { LineDevice(id: $0.id, name: $0.name) } }
         var names = Dictionary(sources.map { ($0.sourceID, $0.name) }, uniquingKeysWith: { a, _ in a })

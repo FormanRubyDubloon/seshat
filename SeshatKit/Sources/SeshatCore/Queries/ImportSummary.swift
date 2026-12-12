@@ -36,13 +36,14 @@ public struct ImportSummary: Sendable {
                 SELECT * FROM imports WHERE status = 'finished' AND kind = 'export' ORDER BY id DESC LIMIT 1
                 """) else { return nil }
             let totals = try Row.fetchOne(db, sql: """
-                SELECT sum(record_count) AS n, count(DISTINCT measure_id) AS m, min(first) AS f, max(last) AS l FROM measure_devices
+                SELECT sum(record_count) AS n, count(DISTINCT measure_id) AS m, min(first) AS f, max(last) AS l FROM measure_devices WHERE \(KeptApart.notMirrored)
                 """)!
             let workouts = try Int.fetchOne(db, sql: "SELECT count(*) FROM workouts") ?? 0
             let ecgs = try Int.fetchOne(db, sql: "SELECT count(*) FROM ecgs") ?? 0
             let rows = try Row.fetchAll(db, sql: """
                 SELECT d.name, d.kind, sum(ms.record_count) AS n, min(ms.first) AS f, max(ms.last) AS l
                 FROM measure_devices ms JOIN devices d ON d.id = ms.device_id
+                WHERE ms.\(KeptApart.notMirrored)
                 GROUP BY d.id ORDER BY n DESC
                 """)
             func date(_ v: Int64?) -> Date? { v.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
