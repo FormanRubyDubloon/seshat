@@ -150,6 +150,8 @@ final class AppModel {
                 dashboard = DashboardModel(database: db)
                 DashboardBench.dash = dashboard
                 startFeed(db)
+                // Metrics with a source newly kept apart, after the upgrade that added it.
+                if let pending = try KeptApart.takePendingRemerge(in: db) { remerge(measures: pending) }
             }
         } catch {
             startupError = error.localizedDescription

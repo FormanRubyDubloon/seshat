@@ -392,6 +392,23 @@ public final class AppDatabase: Sendable {
                 );
                 """)
         }
+        m.registerMigration("v12-kept-apart") { db in
+            // A source can be kept apart from a metric's merge, as a metric of its own (`KeptApart`).
+            try db.execute(sql: """
+                ALTER TABLE measures ADD COLUMN parent_id INTEGER;      -- a kept-apart metric: the metric it was taken from
+                ALTER TABLE measures ADD COLUMN apart_source INTEGER;   -- and the source it holds
+                CREATE TABLE kept_apart (
+                    measure_id INTEGER NOT NULL,
+                    source_id INTEGER NOT NULL,
+                    PRIMARY KEY (measure_id, source_id)
+                ) WITHOUT ROWID;
+                CREATE TABLE app_state (name TEXT PRIMARY KEY, value TEXT);
+                """)
+            try KeptApart.sync(db)
+            // The metrics the defaults touched are merged again in the background, once the app is
+            // open: heart rate alone takes most of a minute.
+            try db.execute(sql: "INSERT INTO app_state (name, value) VALUES ('kept_apart_remerge', '1')")
+        }
         return m
     }
 }
