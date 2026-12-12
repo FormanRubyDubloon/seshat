@@ -21,9 +21,7 @@ struct ExplorerList: View {
     @State private var group: String?
     @State private var range: ChartRange = .month
 
-    private var groups: [(String, Int)] {
-        Dictionary(grouping: model.measures, by: \.group).map { ($0.key, $0.value.count) }.sorted { $0.1 > $1.1 }
-    }
+    private var groups: [(String, Int)] { MeasureListItem.groups(model.measures).map { ($0.name, $0.count) } }
 
     private var shown: [MeasureListItem] {
         model.measures.filter { m in

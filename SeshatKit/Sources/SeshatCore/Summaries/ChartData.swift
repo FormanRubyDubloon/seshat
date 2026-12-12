@@ -80,6 +80,14 @@ public struct MeasureListItem: Sendable, Identifiable, Hashable {
         "HKQuantityTypeIdentifierBodyMass": "Body weight. Days show the average reading.",
     ]
 
+    /// The Explorer's groups with how many metrics each holds, most first, and by name where two
+    /// hold the same number. The name matters: a dictionary's order changes from one copy to the
+    /// next, so without it groups with equal counts swapped places each time the list was drawn.
+    public static func groups(_ items: [MeasureListItem]) -> [(name: String, count: Int)] {
+        Dictionary(grouping: items, by: \.group).map { (name: $0.key, count: $0.value.count) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
     public static func all(in database: AppDatabase) throws -> [MeasureListItem] {
         try database.pool.read { db in
             try Row.fetchAll(db, sql: """
