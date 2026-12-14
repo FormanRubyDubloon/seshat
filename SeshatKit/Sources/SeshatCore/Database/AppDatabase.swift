@@ -471,6 +471,10 @@ public final class AppDatabase: Sendable {
                 try Summaries.build(measureID: id, db)
             }
         }
+        m.registerMigration("v17-drop-constant-extras") { db in
+            // v16 also made metrics of app settings that never change ("Analysis method (Sleep Cycle)").
+            try ExtraMetrics.removeConstant(db)
+        }
         return m
     }
 }

@@ -282,7 +282,7 @@ private func add(_ db: Database, _ measure: String, _ device: String, _ start: I
         try addMeasures(db)
         for d in 0..<35 {
             let t = day + Int64(d) * 86400
-            let meta = #"{"WHOOP Recovery":"\#(40 + d)","HKMetadataKeySyncIdentifier":"whoop://sleep/\#(d)"}"#
+            let meta = #"{"WHOOP Recovery":"\#(40 + d)","analysisMethod":"4","HKMetadataKeySyncIdentifier":"whoop://sleep/\#(d)"}"#
             try add(db, sleep, "WHOOP", t - 4 * 3600, t + 2 * 3600, "HKCategoryValueSleepAnalysisAsleepUnspecified", metadata: meta)
             try add(db, sleep, "WHOOP", t + 2 * 3600, t + 2 * 3600 + 600, "HKCategoryValueSleepAnalysisAwake", metadata: meta)
         }
@@ -299,4 +299,21 @@ private func add(_ db: Database, _ measure: String, _ device: String, _ start: I
     try database.pool.write { db in try Devices.refresh(db) }
     let count = try database.pool.read { db in try Int.fetchOne(db, sql: "SELECT count(*) FROM records WHERE measure_id = ?", arguments: [recovery.id]) }
     #expect(count == 35)
+    // A setting that never changes makes no metric; one left from an earlier build is removed.
+    #expect(try MeasureListItem.all(in: database).allSatisfy { !$0.name.hasPrefix("Analysis method") })
+    let removed = try database.pool.write { db in
+        try db.execute(sql: """
+            INSERT INTO measures (identifier, name, unit, group_name, kind) VALUES ('SeshatExtra:x:analysisMethod', 'Analysis method (WHOOP)', '', 'Sleep', 'reading');
+            INSERT INTO records (measure_id, device_id, start, end, value, import_id)
+              SELECT (SELECT id FROM measures WHERE identifier = 'SeshatExtra:x:analysisMethod'), device_id, start, end, 4, import_id
+              FROM records WHERE measure_id = \(recovery.id);
+            """)
+        return try ExtraMetrics.removeConstant(db)
+    }
+    #expect(removed == 1)
+    let left = try database.pool.read { db in
+        (try Int.fetchOne(db, sql: "SELECT count(*) FROM measures WHERE identifier = 'SeshatExtra:x:analysisMethod'"),
+         try Int.fetchOne(db, sql: "SELECT count(*) FROM records WHERE measure_id = ?", arguments: [recovery.id]))
+    }
+    #expect(left.0 == 0 && left.1 == 35)
 }
