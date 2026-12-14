@@ -66,3 +66,46 @@ import Testing
     try Remerger.run(database, only: again)
     #expect(try merged(id) == [60])
 }
+
+/// A tile whose metric has nothing in its range names the kept-apart metric that does, so a
+/// dashboard doesn't look empty when the only recent data comes from a source split off from it.
+@Test func anEmptyTileNamesTheKeptApartMetricWithData() throws {
+    let database = try AppDatabase(url: FileManager.default.temporaryDirectory.appendingPathComponent("seshat-apart-tile-\(UUID().uuidString).sqlite"))
+    let id = "HKQuantityTypeIdentifierRestingHeartRate"
+    let day = Merger.dayStart(key: "2026-12-05")!
+    try database.pool.write { db in
+        try db.execute(sql: "INSERT INTO measures (identifier, name, group_name, kind, unit) VALUES (?, 'Resting heart rate', 'Heart', 'reading', 'count/min')", arguments: [id])
+        try db.execute(sql: "INSERT INTO imports (id, kind, file_path, file_size, started_at, status) VALUES (1, 'export', '', 0, 0, 'finished')")
+        // The watch stops ten days before the range; WHOOP carries on into it.
+        for (device, start, value) in [("Watch", day - 10 * 86400 + 3600, 60.0), ("WHOOP", day + 3600, 53.0), ("WHOOP", day + 90000, 50.0)] {
+            try db.execute(sql: "INSERT OR IGNORE INTO devices (name, kind) VALUES (?, 'app')", arguments: [device])
+            try db.execute(sql: """
+                INSERT INTO records (measure_id, device_id, start, end, value, import_id)
+                VALUES ((SELECT id FROM measures WHERE identifier = ?), (SELECT id FROM devices WHERE name = ?), ?, ?, ?, 1)
+                """, arguments: [id, device, start, start, value])
+        }
+        try Devices.refresh(db)
+        for (device, kind) in [("Watch", "watch"), ("WHOOP", "app")] {
+            try db.execute(sql: "UPDATE devices SET kind = ? WHERE name = ?", arguments: [kind, device])
+        }
+        try SourceOrder.build(db)
+        try Merger.mergeAll(db)
+        try Summaries.buildAll(db)
+    }
+    let list = try MeasureListItem.all(in: database)
+    let parent = try #require(list.first { $0.identifier == id })
+    let from = Date(timeIntervalSince1970: TimeInterval(day - 86400))
+    let to = Date(timeIntervalSince1970: TimeInterval(day + 6 * 86400))
+    let f = try database.pool.read { db in
+        try TileFigures.load(parent, paired: nil, from: from, to: to, sourceID: 0, bars: false, in: db)
+    }
+    #expect(f.average == nil)
+    #expect(f.lastData != nil)
+    #expect(f.apartWithData == ["Resting heart rate (WHOOP)"])
+
+    // With data of its own in the range, nothing is named.
+    let all = try database.pool.read { db in
+        try TileFigures.load(parent, paired: nil, from: from.addingTimeInterval(-20 * 86400), to: to, sourceID: 0, bars: false, in: db)
+    }
+    #expect(all.average != nil && all.apartWithData.isEmpty)
+}

@@ -218,7 +218,8 @@ struct DashboardTile: View {
                 Text(headline).font(Theme.headlineNumber).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
                 Text(unitLine).font(Theme.body).foregroundStyle(Theme.textSecondary).lineLimit(1)
             }
-            Text(changeLine).font(Theme.caption).foregroundStyle(Theme.textSecondary).lineLimit(1)
+            Text(changeLine).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                .lineLimit(figures?.apartWithData.isEmpty == false ? 2 : 1)
             TileChart(points: figures?.points ?? [], paired: figures?.pairedPoints ?? [], form: form)
                 .frame(maxHeight: .infinity)
                 .padding(.vertical, 4)
@@ -309,7 +310,10 @@ struct DashboardTile: View {
     private var changeLine: String {
         guard let f = figures else { return " " }
         guard f.average != nil else {
-            return f.lastData.map { "Nothing in this range. Last on \($0.formatted(.dateTime.day().month(.abbreviated).year()))" } ?? "No data yet"
+            let last = f.lastData.map { "Nothing in this range. Last on \($0.formatted(.dateTime.day().month(.abbreviated).year()))" } ?? "No data yet"
+            // A source kept apart from this metric may hold the recent data: say where it went.
+            guard let apart = f.apartWithData.first else { return last }
+            return "\(last). \(apart) has data in this range"
         }
         guard range != .all else { return "Across all history" }
         guard let a = f.average, let p = f.previousAverage else { return "Nothing before this to compare" }
