@@ -285,6 +285,8 @@ struct SourcesTile: View {
     @Environment(AppModel.self) private var model
     var chart: ChartModel
     var openPriorities: () -> Void
+    @State private var profiles: [Int64: SourceProfiles.Profile] = [:]
+    @State private var profilesLoaded = false
 
     private var m: MeasureListItem { chart.measure }
     private var parent: MeasureListItem? { m.parentID.flatMap { id in model.measures.first { $0.id == id } } }
@@ -301,7 +303,7 @@ struct SourcesTile: View {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
                 GridRow {
                     Text("Source"); Text("Provides"); Text("Dates"); Text("Order"); Text("Shown")
-                    if !m.isKeptApart { Text("Separate") }
+                    if !m.isKeptApart { Text("In This Metric") }
                 }
                 .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.textSecondary)
                 Divider().gridCellUnsizedAxes(.horizontal)
@@ -311,22 +313,28 @@ struct SourcesTile: View {
                             Text(s.name.isEmpty ? "Unnamed source" : s.name).fontWeight(.semibold).lineLimit(1)
                             if let devices = chart.devicesOf[s.sourceID] { CountBadge(text: "\(devices.count) devices") }
                         }
-                        Text(provides(s))
+                        Text(providesText(profiles[s.sourceID], metric: m, mergeKind: m.mergeKind, loaded: profilesLoaded))
+                            .lineLimit(2)
                         Text(Format.years(s.first, s.last, exportDate: nil))
-                        Text(s.used && !chart.apart.contains(s.sourceID) ? "\(s.position + 1)" : "–").monospacedDigit()
+                        Text(s.used && !chart.apart.contains(s.sourceID) && !chart.leftOut.contains(s.sourceID) ? "\(s.position + 1)" : "–").monospacedDigit()
                         if chart.apart.contains(s.sourceID), let own = ownMetric(s.sourceID) {
                             Button("Own metric") { model.open(own) }.buttonStyle(TextLinkStyle())
                         } else {
                             Text(shown(s))
                         }
                         if !m.isKeptApart {
-                            Toggle("", isOn: Binding(get: { chart.apart.contains(s.sourceID) }, set: { setApart(s.sourceID, $0) }))
-                                .toggleStyle(.checkbox).labelsHidden()
-                                .disabled(model.remerging)
-                                .help("Leave \(s.name) out of this metric's merge and show it as a metric of its own")
+                            SourceUsePicker(use: use(s.sourceID), source: s.name, metric: m.name) { setUse(s.sourceID, $0) }
                         }
                     }
                     .font(Theme.body)
+                    if let p = profiles[s.sourceID],
+                       SourceProfiles.extrasText(p) != nil || (m.mergeKind == .total && p.writesLongRecords && !m.isKeptApart && !chart.apart.contains(s.sourceID)) {
+                        GridRow {
+                            Color.clear.frame(width: 0, height: 0)
+                            SourceNotes(profile: p, source: s.name, metric: m.name, mergeKind: m.isKeptApart ? .readings : m.mergeKind)
+                                .gridCellColumns(m.isKeptApart ? 4 : 5)
+                        }
+                    }
                     ForEach(Array((chart.devicesOf[s.sourceID] ?? []).enumerated()), id: \.element.id) { i, d in
                         GridRow {
                             Text(d.name).lineLimit(1).padding(.leading, 14).foregroundStyle(Theme.textSecondary)
@@ -344,6 +352,31 @@ struct SourcesTile: View {
             if let join = joinNote { Text(join).font(Theme.caption).foregroundStyle(Theme.textSecondary) }
         }
         .tile()
+        .task(id: "\(m.id)-\(model.mergeVersion)") { await loadProfiles() }
+    }
+
+    /// What each source gives, worked out off the main thread (about a second for heart rate).
+    private func loadProfiles() async {
+        guard let db = model.database else { return }
+        let id = m.id
+        let result = await Task.detached(priority: .userInitiated) {
+            try? SourceProfiles.profiles(measureID: id, in: db)
+        }.value
+        guard !Task.isCancelled else { return }
+        profiles = result ?? [:]
+        profilesLoaded = true
+    }
+
+    private func use(_ source: Int64) -> KeptApart.Use {
+        chart.apart.contains(source) ? .separate : chart.leftOut.contains(source) ? .leftOut : .merged
+    }
+
+    private func setUse(_ source: Int64, _ use: KeptApart.Use) {
+        guard let db = model.database,
+              let touched = try? KeptApart.setUse(use, measureID: m.id, sourceID: source, in: db) else { return }
+        model.loadMeasures()
+        chart.reloadSources()
+        model.remerge(measures: touched)
     }
 
     private func apartNote(_ parent: MeasureListItem) -> some View {
@@ -385,18 +418,6 @@ struct SourcesTile: View {
         guard !chart.apart.isEmpty else { return nil }
         let names = chart.sources.filter { chart.apart.contains($0.sourceID) }.map(\.name).joined(separator: ", ")
         return "From \(day), each hour is Apple Health's own total, which counts \(names) too: the Totals feed can't be split by source."
-    }
-
-    private func provides(_ s: PriorityRow) -> String {
-        let m = chart.measure
-        if m.mergeKind == .daily { return "One value a day" }
-        switch m.kind {
-        case .reading: return s.recordCount > 0 && s.first != nil && s.last != nil
-            && Double(s.recordCount) < (s.last!.timeIntervalSince(s.first!) / 86400) * 1.5 ? "About one a day" : "Readings"
-        case .total: return "A running total"
-        case .category: return m.isSleep ? "Sleep stages" : "Events"
-        case .correlation: return ""
-        }
     }
 
     private func shown(_ s: PriorityRow) -> String {

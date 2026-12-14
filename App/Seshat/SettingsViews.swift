@@ -238,6 +238,7 @@ enum SourceText {
         switch kind {
         case "watch": "Watch"
         case "phone": "Phone"
+        case "band": "Fitness band"
         case "unsorted": "Not sorted"
         default: "App"
         }
@@ -278,7 +279,7 @@ struct MergeCheckView: View {
                     Text("\(metric.kind.title): compares \(metric.figure), and matches \(metric.kind == .daily ? "within 1 \(metric.displayUnit.isEmpty ? "unit" : metric.displayUnit)" : "within 1%").")
                         .font(Theme.caption).foregroundStyle(Theme.textSecondary)
                     if !separate.isEmpty {
-                        Text("\(separate.joined(separator: ", ")) \(separate.count == 1 ? "is" : "are") kept separate from this metric, but counted here, because Apple Health merges every source.")
+                        Text("\(separate.joined(separator: ", ")) \(separate.count == 1 ? "is" : "are") kept separate from this metric or left out of it, but counted here, because Apple Health merges every source.")
                             .font(Theme.caption).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Grid(horizontalSpacing: Theme.tileGap) {
@@ -553,7 +554,7 @@ struct DayRecordsView: View {
                                     .lineLimit(1)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Text(Format.value(r.value, metric)).frame(width: 90, alignment: .trailing)
-                                Text(r.isSeparate ? "kept separate" : r.counted == 0 ? "not used" : adds && r.counted < r.value - 0.5 ? "\(Format.value(r.counted, metric)) used" : "used")
+                                Text(r.isLeftOut ? "left out" : r.isSeparate ? "kept separate" : r.counted == 0 ? "not used" : adds && r.counted < r.value - 0.5 ? "\(Format.value(r.counted, metric)) used" : "used")
                                     .foregroundStyle(r.counted == 0 ? Theme.textSecondary : Theme.text)
                                     .frame(width: 120, alignment: .trailing)
                             }
@@ -564,7 +565,8 @@ struct DayRecordsView: View {
                     .padding(.top, 4)
                 } label: {
                     HStack {
-                        let isSeparate = rows.contains(where: \.isSeparate)
+                        let isLeftOut = rows.contains(where: \.isLeftOut)
+                        let isSeparate = isLeftOut || rows.contains(where: \.isSeparate)
                         // Apple Health's own totals and separate sources have no place in the order.
                         let position = rows.first?.position ?? 0
                         Text(isSeparate || position >= 1_000_000 ? (source.isEmpty ? "Unnamed source" : source) : "\(position + 1). \(source.isEmpty ? "Unnamed source" : source)")
@@ -573,7 +575,8 @@ struct DayRecordsView: View {
                         Spacer()
                         Text("\(rows.count) records").foregroundStyle(Theme.textSecondary)
                         if isSeparate {
-                            Text(adds ? "\(Format.value(raw, metric)) recorded, kept separate" : "kept separate")
+                            let what = isLeftOut ? "left out" : "kept separate"
+                            Text(adds ? "\(Format.value(raw, metric)) recorded, \(what)" : what)
                                 .monospacedDigit().foregroundStyle(Theme.textSecondary).frame(width: 230, alignment: .trailing)
                         } else if adds {
                             Text("\(Format.value(raw, metric)) recorded, \(Format.value(counted, metric)) used")
