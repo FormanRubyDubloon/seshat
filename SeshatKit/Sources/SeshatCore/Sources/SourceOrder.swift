@@ -24,21 +24,17 @@ public struct PriorityRow: Sendable, Identifiable, Hashable {
 /// device with the most recent record comes first. A device first seen in a later import joins the
 /// source for its type at the top, marked as new.
 public enum SourceOrder {
-    /// Wearables that are not Apple Watches, whose apps come after watches in the starting order.
-    static let knownWearables = ["whoop", "oura", "garmin", "fitbit", "polar", "coros", "suunto", "withings", "amazfit", "ultrahuman"]
-
-    /// The starting order's groups: watches, phones, apps from other wearables, other apps, then
-    /// anything not sorted. Phones come above wearables' apps because Apple Health ranks its own
+    /// The starting order's groups: watches, phones, fitness bands (an app worn day and night, told
+    /// apart by its records), other apps, then anything not sorted. Phones come above wearables' apps because Apple Health ranks its own
     /// devices above apps: with a band's app above the phones, steps on the developer's export no
     /// longer matched the Health app (3 of 5 checked days off by up to 22%).
-    static func group(kind: String, name: String) -> Int {
+    static func group(kind: String) -> Int {
         switch kind {
         case DeviceKind.watch.rawValue: return 0
         case DeviceKind.phone.rawValue: return 1
+        case DeviceKind.band.rawValue: return 2
         case DeviceKind.unsorted.rawValue: return 4
-        default:
-            let lower = name.lowercased()
-            return knownWearables.contains(where: { lower.contains($0) }) ? 2 : 3
+        default: return 3
         }
     }
 
@@ -95,7 +91,7 @@ public enum SourceOrder {
             if let s = sourceOf[device], !order.contains(s) { order.append(s) }
         }
         let rest = sources.values.filter { !order.contains($0.id) }.sorted {
-            let (a, b) = (group(kind: $0.kind, name: $0.name), group(kind: $1.kind, name: $1.name))
+            let (a, b) = (group(kind: $0.kind), group(kind: $1.kind))
             if a != b { return a < b }
             if $0.last != $1.last { return $0.last > $1.last }
             return $0.id < $1.id
@@ -168,7 +164,7 @@ public enum SourceOrder {
         try db.execute(sql: """
             UPDATE sources SET kind = d.kind
               FROM (SELECT source_id, min(kind) AS kind FROM devices GROUP BY source_id HAVING count(*) = 1) AS d
-              WHERE d.source_id = sources.id AND sources.is_app = 1 AND d.kind IN ('app', 'unsorted')
+              WHERE d.source_id = sources.id AND sources.is_app = 1 AND d.kind IN ('app', 'band', 'unsorted')
             """)
         // New devices, oldest first, so the newest ends on top.
         for d in try devices(db, where: "source_id IS NULL").sorted(by: { ($0.last, $0.id) < ($1.last, $1.id) }) {
@@ -180,7 +176,7 @@ public enum SourceOrder {
                 continue
             }
             let name = d.combined ? combinedName(d.kind) : d.name
-            let position = try insertionPoint(group: group(kind: d.kind, name: name), db)
+            let position = try insertionPoint(group: group(kind: d.kind), db)
             try db.execute(sql: "UPDATE sources SET position = position + 1 WHERE position >= ?", arguments: [position])
             if d.combined {
                 try db.execute(sql: "INSERT INTO sources (name, kind, position, used, is_app) VALUES (?,?,?,1,0)", arguments: [name, d.kind, position])
@@ -201,7 +197,7 @@ public enum SourceOrder {
     static func insertionPoint(group g: Int, _ db: Database) throws -> Int {
         var point = 0
         for row in try Row.fetchAll(db, sql: "SELECT name, kind, position FROM sources ORDER BY position") {
-            if group(kind: row["kind"], name: row["name"]) <= g { point = (row["position"] as Int) + 1 }
+            if group(kind: row["kind"]) <= g { point = (row["position"] as Int) + 1 }
         }
         return point
     }

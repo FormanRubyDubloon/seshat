@@ -69,6 +69,10 @@ final class ChartModel {
     private(set) var sources: [PriorityRow] = []
     /// Sources kept apart from this metric, each a metric of its own.
     private(set) var apart: Set<Int64> = []
+    /// Sources left out of this metric altogether.
+    private(set) var leftOut: Set<Int64> = []
+    /// Sources used only on days the others have nothing.
+    private(set) var gapFill: Set<Int64> = []
     /// For a running total, where the Totals feed takes over: Apple Health's totals from then on.
     private(set) var joinDate: Date?
     /// The devices of each combined source that recorded this metric, in their inner order.
@@ -119,6 +123,8 @@ final class ChartModel {
     private func loadSources() {
         sources = (try? Merger.priorities(measureID: measure.id, in: database)) ?? []
         apart = (try? KeptApart.sources(measureID: measure.id, in: database)) ?? []
+        leftOut = (try? KeptApart.leftOut(measureID: measure.id, in: database)) ?? []
+        gapFill = (try? KeptApart.gapFill(measureID: measure.id, in: database)) ?? []
         joinDate = FeedJoin.isRunningTotal(measure.type)
             ? (try? database.pool.read { db in try FeedJoin.joinHour(db) }).flatMap { $0 }.map { Date(timeIntervalSince1970: TimeInterval($0)) }
             : nil

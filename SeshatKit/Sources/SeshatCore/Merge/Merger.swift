@@ -124,17 +124,59 @@ public enum Merger {
         let withRecords = Set(try Int64.fetchAll(db, sql: "SELECT device_id FROM measure_devices WHERE measure_id = ?", arguments: [measureID]))
         let devices = order.filter { withRecords.contains($0) && (everySource || !scope.leftOut.contains($0)) }
         let sourceOf = try Devices.sourceOf(db)
+        let skip = try gapSkip(from: from, kind: kind, devices: devices, gapsOnly: everySource ? [] : scope.gapsOnly, w, db)
         switch kind {
         case .total:
-            try mergeTotal(measureID: measureID, from: from, devices: devices, sourceOf: sourceOf, w, db)
+            try mergeTotal(measureID: measureID, from: from, devices: devices, sourceOf: sourceOf, skip: skip, w, db)
             // After the join the Totals feed gives Apple Health's own total, which can't be split by
             // source: the metric takes it, and a kept-apart metric ends there.
             if FeedJoin.isRunningTotal(identifier) {
                 if scope.isApart { try FeedJoin.cut(measureID: measureID, db) } else { try FeedJoin.apply(measureID: measureID, db) }
             }
-        case .daily: try mergeDaily(measureID: measureID, from: from, devices: devices, sourceOf: sourceOf, w, db)
-        case .readings: try mergeReadings(measureID: measureID, from: from, devices: devices, sourceOf: sourceOf, rule: readingsRule, w, db)
-        case .stretch: try mergeStretch(measureID: measureID, from: from, identifier: identifier, devices: devices, sourceOf: sourceOf, w, db)
+        case .daily: try mergeDaily(measureID: measureID, from: from, devices: devices, sourceOf: sourceOf, skip: skip, w, db)
+        case .readings: try mergeReadings(measureID: measureID, from: from, devices: devices, sourceOf: sourceOf, rule: readingsRule, skip: skip, w, db)
+        case .stretch: try mergeStretch(measureID: measureID, from: from, identifier: identifier, devices: devices, sourceOf: sourceOf, skip: skip, w, db)
+        }
+    }
+
+    /// Says whether to skip a record: (device, start, end).
+    typealias Skip = (Int64, Int64, Int64) -> Bool
+
+    /// The day a record counts on: a stretch (a night's sleep) on the day it ends, anything else on
+    /// the day it starts.
+    static func countingDay(kind: MergeKind, start: Int64, end: Int64) -> Int64 {
+        dayStart(kind == .stretch ? max(start, end - 1) : start)
+    }
+
+    /// For sources that only fill gaps: skip their records on days any other device in the merge
+    /// has data, so two sources measuring the same thing are never mixed within one day.
+    static func gapSkip(from: Int64, kind: MergeKind, devices: [Int64], gapsOnly: Set<Int64>, _ w: String, _ db: Database) throws -> Skip? {
+        let gap = Set(devices).intersection(gapsOnly)
+        guard !gap.isEmpty else { return nil }
+        let full = devices.filter { !gap.contains($0) }
+        guard !full.isEmpty else { return nil }
+        var covered = Set<Int64>()
+        let cursor = try Row.fetchCursor(db, sql: """
+            SELECT start, end FROM records WHERE measure_id = ? AND device_id IN (\(full.map(String.init).joined(separator: ",")))\(w)
+            """, arguments: [from])
+        while let row = try cursor.next() {
+            covered.insert(countingDay(kind: kind, start: row[0], end: row[1]))
+        }
+        // Each empty day goes to one gap-filling source, the highest with data that day, so two
+        // of them don't mix either.
+        let sourceOf = try Devices.sourceOf(db)
+        var owner: [Int64: Int64] = [:]
+        for device in devices where gap.contains(device) {
+            let source = sourceOf[device] ?? device
+            for row in try Row.fetchAll(db, sql: "SELECT start, end FROM records WHERE measure_id = ? AND device_id = ?\(w)", arguments: [from, device]) {
+                let d = countingDay(kind: kind, start: row[0], end: row[1])
+                if !covered.contains(d), owner[d] == nil { owner[d] = source }
+            }
+        }
+        return { device, start, end in
+            guard gap.contains(device) else { return false }
+            let d = countingDay(kind: kind, start: start, end: end)
+            return covered.contains(d) || owner[d] != (sourceOf[device] ?? device)
         }
     }
 
@@ -152,7 +194,7 @@ public enum Merger {
 
     static func floorDiv(_ a: Int64, _ b: Int64) -> Int64 { a >= 0 ? a / b : -((-a + b - 1) / b) }
 
-    private static func mergeTotal(measureID: Int64, from: Int64, devices: [Int64], sourceOf: [Int64: Int64], _ w: String = "", _ db: Database) throws {
+    private static func mergeTotal(measureID: Int64, from: Int64, devices: [Int64], sourceOf: [Int64: Int64], skip: Skip? = nil, _ w: String = "", _ db: Database) throws {
         var owner: [Int64: Int] = [:]   // slot -> rank of the device that has it
         let insert = try db.makeStatement(sql: "INSERT INTO merged (measure_id, start, end, value, source_id, device_id, record_id) VALUES (?,?,?,?,?,?,?)")
         for (rank, device) in devices.enumerated() {
@@ -162,6 +204,7 @@ public enum Merger {
                 WHERE measure_id = ? AND device_id = ? AND typeof(value) IN ('real', 'integer')\(w)
                 ORDER BY start
                 """, arguments: [from, device]).map { (id: $0[0] as Int64, start: $0[1] as Int64, end: $0[2] as Int64, value: $0[3] as Double) }
+                .filter { r in skip.map { !$0(device, r.start, r.end) } ?? true }
             // Claim every free slot this source touches. Higher sources have already claimed theirs.
             for r in records {
                 for k in slots(r.start, max(r.start, r.end)) where owner[k] == nil { owner[k] = rank }
@@ -196,7 +239,7 @@ public enum Merger {
         }
     }
 
-    private static func mergeDaily(measureID: Int64, from: Int64, devices: [Int64], sourceOf: [Int64: Int64], _ w: String = "", _ db: Database) throws {
+    private static func mergeDaily(measureID: Int64, from: Int64, devices: [Int64], sourceOf: [Int64: Int64], skip: Skip? = nil, _ w: String = "", _ db: Database) throws {
         let rank = Dictionary(uniqueKeysWithValues: devices.enumerated().map { ($1, $0) })
         // A watch revises its estimate through the day and writes each revision as a record that
         // starts at the same moment and ends later. Apple Health shows the latest, so the highest
@@ -209,6 +252,7 @@ public enum Merger {
         while let row = try cursor.next() {
             let device: Int64 = row[0], start: Int64 = row[1], end: Int64 = row[2], value: Double = row[3], id: Int64 = row[4]
             guard let r = rank[device] else { continue }
+            if let skip, skip(device, start, end) { continue }
             let day = dayStart(start)
             let candidate = Best(rank: r, device: device, id: id, end: end, value: value)
             if let b = best[day] {
@@ -226,7 +270,7 @@ public enum Merger {
     /// Readings: every reading from every used device, except that in a minute where two devices
     /// have readings, only the higher one's are kept (`.higherSourcePerMinute`), or every reading
     /// (`.keepAll`). Text values (stand hours, events) are kept as their text, with a value of 1.
-    private static func mergeReadings(measureID: Int64, from: Int64, devices: [Int64], sourceOf: [Int64: Int64], rule: ReadingsRule, _ w: String = "", _ db: Database) throws {
+    private static func mergeReadings(measureID: Int64, from: Int64, devices: [Int64], sourceOf: [Int64: Int64], rule: ReadingsRule, skip: Skip? = nil, _ w: String = "", _ db: Database) throws {
         let rank = Dictionary(uniqueKeysWithValues: devices.enumerated().map { ($1, $0) })
         let insert = try db.makeStatement(sql: """
             INSERT INTO merged (measure_id, start, end, value, source_id, device_id, record_id, category) VALUES (?,?,?,?,?,?,?,?)
@@ -249,6 +293,7 @@ public enum Merger {
             let device: Int64 = row[1]
             guard let r = rank[device] else { continue }
             let start: Int64 = row[2]
+            if let skip, skip(device, start, row[3]) { continue }
             let m = floorDiv(start, 60)
             if m != minute { try flush(); minute = m }
             group.append(R(id: row[0], device: device, start: start, end: row[3], value: row[4], rank: r))
@@ -273,7 +318,7 @@ public enum Merger {
     /// Stretches of time: each moment belongs to the highest device that covers it, and its value
     /// (a sleep stage, awake) comes from that device. Merged in exact time, not quarter hours.
     /// The merged value is the piece's length in minutes.
-    private static func mergeStretch(measureID: Int64, from: Int64, identifier: String, devices: [Int64], sourceOf: [Int64: Int64], _ w: String = "", _ db: Database) throws {
+    private static func mergeStretch(measureID: Int64, from: Int64, identifier: String, devices: [Int64], sourceOf: [Int64: Int64], skip: Skip? = nil, _ w: String = "", _ db: Database) throws {
         let insert = try db.makeStatement(sql: """
             INSERT INTO merged (measure_id, start, end, value, source_id, device_id, record_id, category) VALUES (?,?,?,?,?,?,?,?)
             """)
@@ -284,6 +329,7 @@ public enum Merger {
                 SELECT id, start, end, value FROM records WHERE measure_id = ? AND device_id = ? AND end > start\(w) ORDER BY start
                 """, arguments: [from, device]) {
                 let id: Int64 = row[0], start: Int64 = row[1], end: Int64 = row[2]
+                if let skip, skip(device, start, end) { continue }
                 let value: String? = String.fromDatabaseValue(row[3])
                 let l = layer(identifier, value)
                 // Higher devices' stretches are taken, and so are this device's earlier ones, so a

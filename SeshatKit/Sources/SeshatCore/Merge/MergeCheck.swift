@@ -86,6 +86,8 @@ public struct DayRecord: Sendable, Identifiable, Hashable {
     /// From a source kept apart from this metric: left out of its merge, but counted in the
     /// check, as Apple Health counts every source.
     public var isSeparate: Bool = false
+    /// Its source is left out of the metric altogether.
+    public var isLeftOut: Bool = false
 }
 
 /// The merged figure for a day, plus the days entered for checking.
@@ -187,9 +189,12 @@ public enum MergeCheck {
 
     static func separateSources(measureID: Int64, _ db: Database) throws -> [String] {
         guard try db.tableExists("kept_apart") else { return [] }
+        // Sources left out of the metric are counted back in too: Apple Health counts them.
+        let leftOut = try KeptApart.hasLeftOut(db)
+            ? "UNION SELECT source_id FROM left_out WHERE measure_id = ?" : ""
         return try String.fetchAll(db, sql: """
-            SELECT s.name FROM kept_apart k JOIN sources s ON s.id = k.source_id WHERE k.measure_id = ? ORDER BY s.position
-            """, arguments: [measureID])
+            SELECT s.name FROM sources s WHERE s.id IN (SELECT source_id FROM kept_apart WHERE measure_id = ? \(leftOut)) ORDER BY s.position
+            """, arguments: leftOut.isEmpty ? [measureID] : [measureID, measureID])
     }
 
     /// The day's figure with every source merged, those kept apart included: merged again for the
@@ -243,11 +248,13 @@ public enum MergeCheck {
             // A kept-apart metric's merge points at the same records: only this metric's own merge counts.
             let apart = try db.tableExists("kept_apart")
                 ? "EXISTS (SELECT 1 FROM kept_apart k WHERE k.measure_id = r.measure_id AND k.source_id = d.source_id)" : "0"
+            let leftOut = try KeptApart.hasLeftOut(db)
+                ? "EXISTS (SELECT 1 FROM left_out l WHERE l.measure_id = r.measure_id AND l.source_id = d.source_id)" : "0"
             let rows = try Row.fetchAll(db, sql: """
                 SELECT r.id, s.name, d.name AS device, s.position AS position, d.position AS inner, r.start, r.end, r.value,
                        (SELECT sum(m.value) FROM merged m WHERE m.record_id = r.id AND m.measure_id = r.measure_id) AS counted,
                        (SELECT count(*) FROM merged m WHERE m.record_id = r.id AND m.measure_id = r.measure_id) AS kept,
-                       \(apart) AS apart
+                       \(apart) AS apart, \(leftOut) AS left_out
                 FROM records r
                 JOIN devices d ON d.id = r.device_id
                 JOIN sources s ON s.id = d.source_id
@@ -281,7 +288,7 @@ public enum MergeCheck {
                                  position: row["position"],
                                  start: Date(timeIntervalSince1970: TimeInterval(row["start"] as Int64)),
                                  end: Date(timeIntervalSince1970: TimeInterval(row["end"] as Int64)),
-                                 value: value, counted: counted, isSeparate: row["apart"])
+                                 value: value, counted: counted, isSeparate: row["apart"], isLeftOut: row["left_out"])
             } + feed
         }
     }

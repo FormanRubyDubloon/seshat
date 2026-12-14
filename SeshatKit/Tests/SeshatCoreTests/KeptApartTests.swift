@@ -3,7 +3,7 @@ import GRDB
 import Testing
 @testable import SeshatCore
 
-/// WHOOP is kept apart from resting heart rate from the start: it leaves the merge and becomes a
+/// A fitness band (WHOOP here) is kept apart from resting heart rate from the start: it leaves the merge and becomes a
 /// metric of its own, and putting it back merges it in again.
 @Test func aSourceKeptApartBecomesAMetricOfItsOwn() throws {
     let database = try AppDatabase(url: FileManager.default.temporaryDirectory.appendingPathComponent("seshat-apart-\(UUID().uuidString).sqlite"))
@@ -20,7 +20,7 @@ import Testing
                 """, arguments: [id, device, start, start, value])
         }
         try Devices.refresh(db)
-        for (device, kind) in [("Watch", "watch"), ("WHOOP", "app")] {
+        for (device, kind) in [("Watch", "watch"), ("WHOOP", "band")] {
             try db.execute(sql: "UPDATE devices SET kind = ? WHERE name = ?", arguments: [kind, device])
         }
         try SourceOrder.build(db)
@@ -85,7 +85,7 @@ import Testing
                 """, arguments: [id, device, start, start, value])
         }
         try Devices.refresh(db)
-        for (device, kind) in [("Watch", "watch"), ("WHOOP", "app")] {
+        for (device, kind) in [("Watch", "watch"), ("WHOOP", "band")] {
             try db.execute(sql: "UPDATE devices SET kind = ? WHERE name = ?", arguments: [kind, device])
         }
         try SourceOrder.build(db)
@@ -127,7 +127,7 @@ import Testing
                 """, arguments: [id, device, start, start, value])
         }
         try Devices.refresh(db)
-        for (device, kind) in [("Watch", "watch"), ("WHOOP", "app")] {
+        for (device, kind) in [("Watch", "watch"), ("WHOOP", "band")] {
             try db.execute(sql: "UPDATE devices SET kind = ? WHERE name = ?", arguments: [kind, device])
         }
         try SourceOrder.build(db)
@@ -173,7 +173,7 @@ import Testing
                 """, arguments: [id, device, start, start + 600, value])
         }
         try Devices.refresh(db)
-        for (device, kind) in [("Watch", "watch"), ("WHOOP", "app")] {
+        for (device, kind) in [("Watch", "watch"), ("WHOOP", "band")] {
             try db.execute(sql: "UPDATE devices SET kind = ? WHERE name = ?", arguments: [kind, device])
         }
         try SourceOrder.build(db)

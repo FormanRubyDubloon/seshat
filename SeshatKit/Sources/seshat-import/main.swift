@@ -56,6 +56,71 @@ if input == "merge" {
     }
     exit(0)
 }
+// `seshat-import use <source name> <merged|separate|leftOut|fillsGaps> <metric identifier>... [--db path]`:
+// sets how a source takes part in each metric, as Settings › Separate Sources does, then re-merges them.
+if input == "use" {
+    let rest = args.dropFirst().filter { !$0.hasPrefix("--") && $0 != dbURL.path }
+    guard rest.count >= 3, let use = KeptApart.Use(rawValue: rest[rest.startIndex + 1]) else {
+        print("usage: seshat-import use <source name> <merged|separate|leftOut|fillsGaps> <metric identifier>... [--db path]"); exit(2)
+    }
+    let sourceName = rest[rest.startIndex]
+    guard let source = try SourceOrder.order(in: database).first(where: { $0.name == sourceName }) else { print("No source \(sourceName)"); exit(1) }
+    var touched: Set<Int64> = []
+    for identifier in rest.dropFirst(2) {
+        guard let id = try database.pool.read({ try Int64.fetchOne($0, sql: "SELECT id FROM measures WHERE identifier = ? AND parent_id IS NULL", arguments: [identifier]) }) else {
+            print("No metric \(identifier)"); exit(1)
+        }
+        touched.formUnion(try KeptApart.setUse(use, measureID: id, sourceID: source.sourceID, in: database))
+        print("\(sourceName) \(use.rawValue) in \(identifier)")
+    }
+    let t = Date()
+    try Remerger.run(database, only: touched)
+    print("Re-merged \(touched.count) metrics in \(String(format: "%.1f", Date().timeIntervalSince(t))) s")
+    exit(0)
+}
+// `seshat-import review [--db path] [--pending] [--apply]`: the sources check's suggestions,
+// timed. --pending shows only those not yet confirmed; --apply accepts them as the sheet would
+// with nothing changed (the main source kept, names as suggested) and re-merges.
+if input == "review" {
+    let t = Date()
+    let pendingOnly = args.contains("--pending") || args.contains("--apply")
+    let rows = pendingOnly ? try SourceReview.pending(in: database) : try SourceReview.all(in: database)
+    print("Checked in \(String(format: "%.2f", Date().timeIntervalSince(t))) s; \(rows.count) rows")
+    for r in rows {
+        let name = r.suggestedName.map { " as \"\($0)\"" } ?? ""
+        let rival = r.rival.map { " (or keep it instead of \($0))" } ?? ""
+        print("\(r.metric) · \(r.source): \(r.current.rawValue) -> \(r.suggested.rawValue)\(name)\(rival)\(r.needsChoice ? " [choose]" : "")")
+        print("    \(r.reason)")
+    }
+    if args.contains("--apply") {
+        let touched = try SourceReview.apply(rows.map { ($0, $0.suggested, $0.suggestedName) }, in: database)
+        let t2 = Date()
+        try Remerger.run(database, only: touched)
+        print("Applied; re-merged \(touched.count) metrics in \(String(format: "%.1f", Date().timeIntervalSince(t2))) s")
+    }
+    exit(0)
+}
+// `seshat-import sources [--db path]`: each source's kind, what is kept apart or left out, and what
+// each source gives per metric, timed.
+if input == "sources" {
+    for p in try SourceOrder.order(in: database) { print("  \(p.position + 1). \(p.name) [\(p.kind)]") }
+    let t = Date()
+    let profiles = try SourceProfiles.all(in: database)
+    print("Profiled every metric in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+    let list = try MeasureListItem.all(in: database)
+    for m in try KeptApart.overview(in: database) {
+        let item = list.first { $0.id == m.metricID }
+        print("\(m.name) [\(m.mergeKind.rawValue)] kinds: \(m.kinds.map(\.rawValue).joined(separator: ", "))")
+        for s in m.sources {
+            let p = profiles[m.metricID]?[s.sourceID]
+            let provides = p.map { SourceProfiles.provides($0, mergeKind: m.mergeKind, isSleep: item?.isSleep ?? false, isCategory: item?.kind == .category) } ?? "-"
+            print("  \(s.sourceName) [\(s.kind)] \(s.use.rawValue): \(provides)")
+            if let p, m.mergeKind == .total, let w = SourceProfiles.longRecordWarning(p, source: s.sourceName, metric: m.name) { print("    ! \(w)") }
+            if let p, let e = SourceProfiles.extrasText(p) { print("    extras: \(e)") }
+        }
+    }
+    exit(0)
+}
 // `seshat-import remerge [--db path]`: the app's background re-merge, metric by metric, timed.
 if input == "remerge" {
     // `--device <id>`: only the metrics that device records, as the Sources tab does.

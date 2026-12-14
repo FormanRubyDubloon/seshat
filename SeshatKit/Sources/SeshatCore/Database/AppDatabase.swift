@@ -413,6 +413,68 @@ public final class AppDatabase: Sendable {
             // A name chosen for a kept-apart metric; null keeps "Metric (Source)".
             try db.execute(sql: "ALTER TABLE kept_apart ADD COLUMN name TEXT")
         }
+        m.registerMigration("v14-left-out-and-bands") { db in
+            // A source can be left out of one metric altogether (`KeptApart.Use.leftOut`).
+            try db.execute(sql: """
+                CREATE TABLE left_out (
+                    measure_id INTEGER NOT NULL,
+                    source_id INTEGER NOT NULL,
+                    PRIMARY KEY (measure_id, source_id)
+                ) WITHOUT ROWID;
+                """)
+            // Defaults now go to each fitness band once, by its source's id. A database whose
+            // defaults were already set (by name) counts every source it has as done, so nothing
+            // the user has chosen changes.
+            if try String.fetchOne(db, sql: "SELECT value FROM app_state WHERE name = 'kept_apart_defaults'") != nil {
+                let ids = try Int64.fetchAll(db, sql: "SELECT id FROM sources ORDER BY id").map(String.init).joined(separator: ",")
+                try db.execute(sql: "UPDATE app_state SET value = ? WHERE name = 'kept_apart_defaults'", arguments: [ids])
+            }
+            // Bands are told apart by their records: sort the devices again.
+            let before = try Int.fetchOne(db, sql: "SELECT count(*) FROM kept_apart") ?? 0
+            try Devices.classify(db)
+            try KeptApart.sync(db)
+            if try Int.fetchOne(db, sql: "SELECT count(*) FROM kept_apart") ?? 0 != before {
+                try db.execute(sql: "INSERT OR IGNORE INTO app_state (name, value) VALUES ('kept_apart_remerge', '1')")
+            }
+        }
+        m.registerMigration("v15-source-reviews") { db in
+            // Each metric and source the user has confirmed on the sources check (`SourceReview`).
+            // Only sources already left out count as confirmed, so the check is shown once on the
+            // data already held.
+            try db.execute(sql: """
+                CREATE TABLE source_reviews (
+                    measure_id INTEGER NOT NULL,
+                    source_id INTEGER NOT NULL,
+                    PRIMARY KEY (measure_id, source_id)
+                ) WITHOUT ROWID;
+                -- A source used in a metric only on days the sources above it have nothing.
+                CREATE TABLE gap_fill (
+                    measure_id INTEGER NOT NULL,
+                    source_id INTEGER NOT NULL,
+                    PRIMARY KEY (measure_id, source_id)
+                ) WITHOUT ROWID;
+                """)
+            // A source the user has already left out of a metric is a choice made: not asked again.
+            try db.execute(sql: "INSERT OR IGNORE INTO source_reviews (measure_id, source_id) SELECT measure_id, source_id FROM left_out")
+        }
+        m.registerMigration("v16-extra-metrics") { db in
+            // Apps' nightly extras on sleep records become metrics of their own ("Recovery (WHOOP)").
+            let added = try ExtraMetrics.sync(db)
+            guard !added.isEmpty else { return }
+            let ids = added.map(String.init).joined(separator: ",")
+            try db.execute(sql: """
+                INSERT INTO measure_devices (measure_id, device_id, record_count, first, last)
+                  SELECT measure_id, device_id, count(*), min(start), max(end) FROM records WHERE measure_id IN (\(ids)) GROUP BY measure_id, device_id
+                """)
+            for id in added {
+                try Merger.merge(measureID: id, db)
+                try Summaries.build(measureID: id, db)
+            }
+        }
+        m.registerMigration("v17-drop-constant-extras") { db in
+            // v16 also made metrics of app settings that never change ("Analysis method (Sleep Cycle)").
+            try ExtraMetrics.removeConstant(db)
+        }
         return m
     }
 }

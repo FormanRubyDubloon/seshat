@@ -36,6 +36,7 @@ public enum MergeKind: String, Sendable, CaseIterable {
     public static func of(_ identifier: String) -> MergeKind {
         if stretches.contains(identifier) { return .stretch }
         if dailyValues.contains(identifier) { return .daily }
+        if ExtraMetrics.isExtra(identifier) { return .daily }
         if MeasureCatalog.info(for: identifier).kind == .total { return .total }
         return .readings
     }

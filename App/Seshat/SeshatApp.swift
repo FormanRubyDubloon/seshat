@@ -44,6 +44,9 @@ struct RootView: View {
         } message: {
             Text("Seshat quit while importing your Apple Health export. Carry on from where it stopped, or remove what it added and start again later.")
         }
+        .sheet(isPresented: Binding(get: { model.sourceReview != nil }, set: { if !$0 { model.sourceReview = nil } })) {
+            SourceReviewView(rows: model.sourceReview ?? []).environment(model)
+        }
         .alert("Seshat couldn't open its database", isPresented: .constant(model.startupError != nil)) {
             Button("Quit") { NSApp.terminate(nil) }
         } message: {
