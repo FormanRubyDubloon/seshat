@@ -422,7 +422,9 @@ struct MergeCheckView: View {
     private func loadRecords() async {
         guard let db = model.database, let day = selected else { records = []; return }
         let id = model.checkMetric
-        records = await Task.detached { (try? MergeCheck.records(identifier: id, day: day, in: db)) ?? [] }.value
+        let loaded = await Task.detached { (try? MergeCheck.records(identifier: id, day: day, in: db)) ?? [] }.value
+        guard !Task.isCancelled, day == selected, id == model.checkMetric else { return }
+        records = loaded
     }
 
     private func save(day: String, value: Double) {
