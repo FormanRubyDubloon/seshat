@@ -31,12 +31,16 @@ public enum KeptApart {
         case separate
         /// Out of the metric altogether, such as a journal app's writing time in mindful minutes.
         case leftOut
+        /// In the merge only on days the sources above it have nothing: the same measure from a
+        /// second source, kept for the history it adds but never mixed into another source's day.
+        case fillsGaps
 
         public var title: String {
             switch self {
             case .merged: "Merged"
             case .separate: "Separate"
             case .leftOut: "Left out"
+            case .fillsGaps: "Fills gaps"
             }
         }
     }
@@ -53,6 +57,8 @@ public enum KeptApart {
         var records: Int64
         var leftOut: Set<Int64>
         var isApart: Bool
+        /// Devices used only on days no other device in the merge has data.
+        var gapsOnly: Set<Int64> = []
     }
 
     static func scope(measureID: Int64, _ db: Database) throws -> Scope {
@@ -66,7 +72,10 @@ public enum KeptApart {
             SELECT d.id FROM devices d JOIN kept_apart k ON k.source_id = d.source_id WHERE k.measure_id = ?
             \(try hasLeftOut(db) ? "UNION SELECT d.id FROM devices d JOIN left_out l ON l.source_id = d.source_id WHERE l.measure_id = ?" : "")
             """, arguments: try hasLeftOut(db) ? [measureID, measureID] : [measureID]))
-        return Scope(records: measureID, leftOut: leftOut, isApart: false)
+        let gapsOnly = try hasGapFill(db) ? Set(try Int64.fetchAll(db, sql: """
+            SELECT d.id FROM devices d JOIN gap_fill g ON g.source_id = d.source_id WHERE g.measure_id = ?
+            """, arguments: [measureID])) : []
+        return Scope(records: measureID, leftOut: leftOut, isApart: false, gapsOnly: gapsOnly)
     }
 
     /// The sources kept apart from a metric.
@@ -105,10 +114,19 @@ public enum KeptApart {
         }
     }
 
+    /// The sources used only to fill a metric's empty days.
+    public static func gapFill(measureID: Int64, in database: AppDatabase) throws -> Set<Int64> {
+        try database.pool.read { db in
+            guard try hasGapFill(db) else { return [] }
+            return Set(try Int64.fetchAll(db, sql: "SELECT source_id FROM gap_fill WHERE measure_id = ?", arguments: [measureID]))
+        }
+    }
+
     /// How a source takes part in a metric.
     public static func use(measureID: Int64, sourceID: Int64, in database: AppDatabase) throws -> Use {
         if try sources(measureID: measureID, in: database).contains(sourceID) { return .separate }
         if try leftOut(measureID: measureID, in: database).contains(sourceID) { return .leftOut }
+        if try gapFill(measureID: measureID, in: database).contains(sourceID) { return .fillsGaps }
         return .merged
     }
 
@@ -123,6 +141,12 @@ public enum KeptApart {
                 try db.execute(sql: "INSERT OR IGNORE INTO left_out (measure_id, source_id) VALUES (?, ?)", arguments: [measureID, sourceID])
             } else {
                 try db.execute(sql: "DELETE FROM left_out WHERE measure_id = ? AND source_id = ?", arguments: [measureID, sourceID])
+            }
+            guard try hasGapFill(db) else { return }
+            if use == .fillsGaps {
+                try db.execute(sql: "INSERT OR IGNORE INTO gap_fill (measure_id, source_id) VALUES (?, ?)", arguments: [measureID, sourceID])
+            } else {
+                try db.execute(sql: "DELETE FROM gap_fill WHERE measure_id = ? AND source_id = ?", arguments: [measureID, sourceID])
             }
         }
         touched.insert(measureID)
@@ -155,6 +179,9 @@ public enum KeptApart {
         try db.execute(sql: "DELETE FROM kept_apart WHERE source_id NOT IN (SELECT id FROM sources)")
         if try hasLeftOut(db) {
             try db.execute(sql: "DELETE FROM left_out WHERE source_id NOT IN (SELECT id FROM sources)")
+        }
+        if try hasGapFill(db) {
+            try db.execute(sql: "DELETE FROM gap_fill WHERE source_id NOT IN (SELECT id FROM sources)")
         }
 
         // Each wanted metric, made or renamed.
@@ -247,10 +274,12 @@ public enum KeptApart {
         public var defaultName: String
         /// Left out of the metric altogether.
         public var isLeftOut: Bool = false
+        /// Used only on days the sources above it have nothing.
+        public var fillsGaps: Bool = false
         /// What the source is: watch, phone, fitness band, app or not sorted (`DeviceKind`).
         public var kind: String = DeviceKind.app.rawValue
         public var isApart: Bool { ownMetricID != nil }
-        public var use: Use { isApart ? .separate : isLeftOut ? .leftOut : .merged }
+        public var use: Use { isApart ? .separate : isLeftOut ? .leftOut : fillsGaps ? .fillsGaps : .merged }
     }
 
     /// A metric recorded by more than one source, and those sources.
@@ -279,7 +308,8 @@ public enum KeptApart {
             let rows = try Row.fetchAll(db, sql: """
                 SELECT m.id, m.identifier, m.name, m.group_name, s.id AS source, s.name AS source_name, s.kind AS source_kind,
                   sum(md.record_count) AS n, c.id AS own, c.name AS own_name,
-                  \(try hasLeftOut(db) ? "EXISTS (SELECT 1 FROM left_out l WHERE l.measure_id = m.id AND l.source_id = s.id)" : "0") AS left_out
+                  \(try hasLeftOut(db) ? "EXISTS (SELECT 1 FROM left_out l WHERE l.measure_id = m.id AND l.source_id = s.id)" : "0") AS left_out,
+                  \(try hasGapFill(db) ? "EXISTS (SELECT 1 FROM gap_fill g WHERE g.measure_id = m.id AND g.source_id = s.id)" : "0") AS gaps
                 FROM measures m
                 JOIN measure_devices md ON md.measure_id = m.id
                 JOIN devices d ON d.id = md.device_id
@@ -300,7 +330,7 @@ public enum KeptApart {
                     sourceID: row["source"], sourceName: row["source_name"], recordCount: row["n"],
                     ownMetricID: row["own"], ownName: row["own_name"],
                     defaultName: defaultName(row["name"], source: row["source_name"]),
-                    isLeftOut: row["left_out"], kind: row["source_kind"] ?? DeviceKind.app.rawValue))
+                    isLeftOut: row["left_out"], fillsGaps: row["gaps"], kind: row["source_kind"] ?? DeviceKind.app.rawValue))
             }
             return out.filter { $0.sources.count > 1 || $0.sources.contains { $0.use != .merged } }
         }
@@ -316,6 +346,9 @@ public enum KeptApart {
 
     /// Whether the database has come as far as v14, which can leave a source out of a metric.
     static func hasLeftOut(_ db: Database) throws -> Bool { try db.tableExists("left_out") }
+
+    /// Whether the database has come as far as v15, which can use a source only on empty days.
+    static func hasGapFill(_ db: Database) throws -> Bool { try db.tableExists("gap_fill") }
 
     /// Whether the database has come as far as v12.
     static func exists(_ db: Database) throws -> Bool { try db.tableExists("kept_apart") }

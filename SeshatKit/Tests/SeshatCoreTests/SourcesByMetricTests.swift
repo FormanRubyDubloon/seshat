@@ -243,4 +243,33 @@ private func add(_ db: Database, _ measure: String, _ device: String, _ start: I
     let next = try SourceReview.pending(in: database)
     #expect(next.map(\.source) == ["Ring"])
     #expect(next.first?.metricID == hrID && next.first?.finding == .sameMeasure && next.first?.rival == "Apple Watch" && next.first?.needsChoice == true)
+    #expect(next.first?.suggested == .fillsGaps)
+}
+
+/// A source that only fills gaps is used on days the others have nothing, and never mixed into a
+/// day they have.
+@Test func aGapFillingSourceIsUsedOnlyOnEmptyDays() throws {
+    let database = try tempDB("gaps")
+    try database.pool.write { db in
+        try addMeasures(db)
+        // The watch on day 0; the app on days 0 and 1.
+        try add(db, steps, "Watch", day + 3600, day + 4200, 1000.0)
+        try add(db, steps, "Diary", day + 15 * 3600, day + 15 * 3600 + 600, 400.0)
+        try add(db, steps, "Diary", day + 86400 + 3600, day + 86400 + 4200, 700.0)
+        try Devices.refresh(db)
+        try db.execute(sql: "UPDATE devices SET kind = 'watch' WHERE name = 'Watch'")
+        try SourceOrder.build(db)
+        try Merger.mergeAll(db)
+    }
+    func value(_ d: Int64) throws -> Double? {
+        try database.pool.read { db in try MergeCheck.value(identifier: steps, dayStart: Merger.dayStart(day + d * 86400 + 3600), db) }
+    }
+    #expect(try value(0) == 1400)
+    let row = try #require(try KeptApart.overview(in: database).first)
+    let diary = try #require(row.sources.first { $0.sourceName == "Diary" })
+    let touched = try KeptApart.setUse(.fillsGaps, measureID: row.metricID, sourceID: diary.sourceID, in: database)
+    try Remerger.run(database, only: touched)
+    #expect(try value(0) == 1000)
+    #expect(try value(1) == 700)
+    #expect(try KeptApart.use(measureID: row.metricID, sourceID: diary.sourceID, in: database) == .fillsGaps)
 }

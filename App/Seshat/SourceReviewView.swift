@@ -32,7 +32,24 @@ struct SourceReviewView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    ForEach(metrics, id: \.id) { m in metricTile(m) }
+                    if !toChoose.isEmpty {
+                        Text("Your Choice").font(Theme.sectionTitle)
+                        ForEach(toChoose, id: \.id) { m in metricTile(m) }
+                    }
+                    if !toChange.isEmpty {
+                        Text("Suggested Changes").font(Theme.sectionTitle).padding(.top, 6)
+                        ForEach(toChange, id: \.id) { m in metricTile(m) }
+                    }
+                    if !unchanged.isEmpty {
+                        DisclosureGroup("\(unchanged.count) metric\(unchanged.count == 1 ? "" : "s") already set up this way") {
+                            VStack(alignment: .leading, spacing: 12) {
+                                ForEach(unchanged, id: \.id) { m in metricTile(m) }
+                            }
+                            .padding(.top, 8)
+                        }
+                        .font(Theme.body)
+                        .padding(.top, 6)
+                    }
                 }
                 .padding(20)
             }
@@ -50,6 +67,16 @@ struct SourceReviewView: View {
         }
         .frame(minWidth: 820, idealWidth: 900, minHeight: 520, idealHeight: 720)
         .onAppear(perform: setDefaults)
+    }
+
+    private typealias Metric = (id: Int64, name: String, group: String, rows: [SourceReview.Row])
+    private var toChoose: [Metric] { metrics.filter { $0.rows.contains(where: \.needsChoice) } }
+    private var toChange: [Metric] {
+        metrics.filter { m in !m.rows.contains(where: \.needsChoice) && m.rows.contains { $0.suggested != $0.current || ($0.suggestedName != nil && $0.suggested == .separate) } }
+    }
+    private var unchanged: [Metric] {
+        let shown = Set((toChoose + toChange).map(\.id))
+        return metrics.filter { !shown.contains($0.id) }
     }
 
     private func setDefaults() {
@@ -84,7 +111,7 @@ struct SourceReviewView: View {
                     Text("\(r.source): \(r.reason)").font(Theme.caption).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("The source not kept is left out of \(m.name). You can change this later in Settings \u{203A} Separate Sources.")
+                Text("The source not kept is used only on days the kept one has nothing, so no day mixes the two. You can change this later in Settings \u{203A} Separate Sources.")
                     .font(Theme.caption).foregroundStyle(Theme.textSecondary)
             }
             ForEach(m.rows.filter { $0.rivalID == nil }) { r in row(r) }
@@ -100,6 +127,7 @@ struct SourceReviewView: View {
                 Picker("", selection: Binding(get: { use }, set: { uses[r.id] = $0 })) {
                     Text("Merge").tag(KeptApart.Use.merged)
                     Text("Own Metric").tag(KeptApart.Use.separate)
+                    Text("Fill Gaps").tag(KeptApart.Use.fillsGaps)
                     Text("Leave Out").tag(KeptApart.Use.leftOut)
                 }
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
@@ -125,6 +153,7 @@ struct SourceReviewView: View {
         case .merged: "Merge"
         case .separate: "Own Metric"
         case .leftOut: "Leave Out"
+        case .fillsGaps: "Fill Gaps"
         }
     }
 
@@ -140,14 +169,14 @@ struct SourceReviewView: View {
             let rivals = m.rows.filter { $0.rivalID != nil }
             guard let first = rivals.first, let rivalID = first.rivalID else { continue }
             let kept = keep[m.id] ?? rivalID
-            for r in rivals { choices.append((r, r.sourceID == kept ? .merged : .leftOut, nil)) }
+            for r in rivals { choices.append((r, r.sourceID == kept ? .merged : .fillsGaps, nil)) }
             if kept != rivalID {
                 // The main source gives way.
                 var main = first
                 main.sourceID = rivalID
                 main.source = first.rival ?? ""
                 main.current = .merged
-                choices.append((main, .leftOut, nil))
+                choices.append((main, .fillsGaps, nil))
             }
         }
         do {

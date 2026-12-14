@@ -221,6 +221,9 @@ public enum SourceReview {
                     out.append(row(.leftOut, .inBedOnly, "Records only time in bed, not sleep."))
                     continue
                 }
+                // A watch and a phone are Apple's own pair: the phone fills the watch's gaps, as in
+                // Apple Health, and they always write some metrics together (steps and distance).
+                if [DeviceKind.watch.rawValue, DeviceKind.phone.rawValue].contains(kinds[s] ?? "") { continue }
                 // 4–6. When its readings are taken.
                 let times = try Int64.fetchAll(db, sql: """
                     SELECT r.start FROM records r JOIN devices d ON d.id = r.device_id WHERE r.measure_id = ? AND d.source_id = ?
@@ -249,7 +252,7 @@ public enum SourceReview {
                         name: "Overnight \(metricLower)"))
                     continue
                 }
-                if !isSleep, times.count >= 10, let with = try alongside(measureID: m, source: s, times: times, db) {
+                if mergeKind == .readings, !isSleep, times.count >= 10, let with = try alongside(measureID: m, source: s, times: times, db) {
                     // "Blood pressure, systolic" → "blood pressure".
                     let other = with.name.replacingOccurrences(of: ", systolic", with: "").replacingOccurrences(of: ", diastolic", with: "")
                     let otherLower = other.prefix(1).lowercased() + other.dropFirst()
@@ -266,25 +269,38 @@ public enum SourceReview {
                     continue
                 }
                 // 8. The same measure. Comparable coverage: choose the main one.
-                // A watch and a phone are Apple's own pair: the phone fills the watch's gaps, as in
-                // Apple Health, and nothing is asked.
-                guard let mp = mainProfile, ![DeviceKind.watch.rawValue, DeviceKind.phone.rawValue].contains(kinds[s] ?? "") else { continue }
-                let comparable = p.days * 2 >= mp.days && p.records * 20 >= mp.records
-                if comparable {
+                // 8. The same measure. Where both record the same days, they compete: keep one, and
+                // let the other fill only the days the kept one has nothing, so no day mixes them.
+                guard mainProfile != nil else { continue }
+                let mainDays = try daysOf(measureID: m, source: main, kind: mergeKind, db)
+                let myDays = Set(try Row_.fetchAll(db, sql: """
+                    SELECT r.start, r.end FROM records r JOIN devices d ON d.id = r.device_id WHERE r.measure_id = ? AND d.source_id = ?
+                    """, arguments: [m, s]).map { Merger.countingDay(kind: mergeKind, start: $0[0], end: $0[1]) })
+                let both = myDays.intersection(mainDays).count
+                let onlyMine = myDays.count - both
+                if both >= 30 {
                     var note = ""
                     if isSleep {
                         let staged = ["AsleepCore", "AsleepDeep", "AsleepREM"].contains { p.values[$0] != nil }
                         if mainStaged && !staged { note = " \(mainName) gives sleep stages; \(source) doesn't." }
                         if let e = p.extras.first { note += " \(source)'s records also carry \(e.name)." }
                     }
-                    out.append(row(.leftOut, .sameMeasure,
-                        "Measures the same thing as \(mainName), on \(p.days) days against \(mp.days).\(note) Keep one: choose which.",
+                    let first = myDays.subtracting(mainDays).min().map { Date(timeIntervalSince1970: TimeInterval($0)).formatted(.dateTime.month(.wide).year()) }
+                    let gaps = onlyMine > 0 ? " On \(onlyMine) days only \(source) has it\(first.map { ", back to \($0)" } ?? ""): the one not kept fills those days only." : ""
+                    out.append(row(.fillsGaps, .sameMeasure,
+                        "Measures the same thing as \(mainName), and both record it on \(both) days.\(note)\(gaps)",
                         rival: true, choice: true))
                 }
-                // Otherwise it fills the main source's gaps: merged, nothing to ask.
+                // Otherwise it fills the main source's empty days: merged, nothing to ask.
             }
         }
         return out.sorted { ($0.group, $0.metric, position[$0.sourceID] ?? 0) < ($1.group, $1.metric, position[$1.sourceID] ?? 0) }
+    }
+
+    static func daysOf(measureID: Int64, source: Int64, kind: MergeKind, _ db: Database) throws -> Set<Int64> {
+        Set(try Row_.fetchAll(db, sql: """
+            SELECT r.start, r.end FROM records r JOIN devices d ON d.id = r.device_id WHERE r.measure_id = ? AND d.source_id = ?
+            """, arguments: [measureID, source]).map { Merger.countingDay(kind: kind, start: $0[0], end: $0[1]) })
     }
 
     static func pct(_ a: Int, _ b: Int) -> String { "\(Int((Double(a) / Double(max(b, 1)) * 100).rounded()))%" }
@@ -295,8 +311,7 @@ public enum SourceReview {
     static func relayed(measureID: Int64, source: Int64, _ db: Database) throws -> (count: Int, device: String?) {
         let row = try Row_.fetchOne(db, sql: """
             SELECT count(*) AS n,
-                   max(CASE WHEN coalesce(h.name, '') LIKE '%iPhone%' OR coalesce(json_extract(r.metadata, '$.HKDeviceManufacturerName'), '') LIKE '%iPhone%'
-                       THEN 'iPhone' ELSE 'Apple Watch' END) AS device
+                   sum(coalesce(h.name, '') LIKE '%iPhone%' OR coalesce(json_extract(r.metadata, '$.HKDeviceManufacturerName'), '') LIKE '%iPhone%') AS phone
             FROM records r JOIN devices d ON d.id = r.device_id JOIN sources s ON s.id = d.source_id
             LEFT JOIN hardware h ON h.id = r.hardware_id
             WHERE r.measure_id = ? AND d.source_id = ? AND s.kind NOT IN ('watch', 'phone')
@@ -304,9 +319,8 @@ public enum SourceReview {
                    OR json_extract(r.metadata, '$.HKDeviceManufacturerName') LIKE '%Apple Watch%'
                    OR json_extract(r.metadata, '$.HKDeviceManufacturerName') LIKE '%iPhone%')
             """, arguments: [measureID, source])
-        let n: Int = row?["n"] ?? 0
-        let device: String? = row?["device"]
-        return (n, n > 0 ? device : nil)
+        let n: Int = row?["n"] ?? 0, phone: Int = row?["phone"] ?? 0
+        return (n, n == 0 ? nil : phone * 2 > n ? "your iPhone" : "your Apple Watch")
     }
 
     /// Another metric from the same source whose readings share their exact moment with at least

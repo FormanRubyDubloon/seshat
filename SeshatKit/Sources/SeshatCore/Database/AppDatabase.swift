@@ -439,14 +439,23 @@ public final class AppDatabase: Sendable {
         }
         m.registerMigration("v15-source-reviews") { db in
             // Each metric and source the user has confirmed on the sources check (`SourceReview`).
-            // Empty to start with, so the check is shown once on the data already held.
+            // Only sources already left out count as confirmed, so the check is shown once on the
+            // data already held.
             try db.execute(sql: """
                 CREATE TABLE source_reviews (
                     measure_id INTEGER NOT NULL,
                     source_id INTEGER NOT NULL,
                     PRIMARY KEY (measure_id, source_id)
                 ) WITHOUT ROWID;
+                -- A source used in a metric only on days the sources above it have nothing.
+                CREATE TABLE gap_fill (
+                    measure_id INTEGER NOT NULL,
+                    source_id INTEGER NOT NULL,
+                    PRIMARY KEY (measure_id, source_id)
+                ) WITHOUT ROWID;
                 """)
+            // A source the user has already left out of a metric is a choice made: not asked again.
+            try db.execute(sql: "INSERT OR IGNORE INTO source_reviews (measure_id, source_id) SELECT measure_id, source_id FROM left_out")
         }
         return m
     }

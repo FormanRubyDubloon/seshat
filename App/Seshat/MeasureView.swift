@@ -368,7 +368,8 @@ struct SourcesTile: View {
     }
 
     private func use(_ source: Int64) -> KeptApart.Use {
-        chart.apart.contains(source) ? .separate : chart.leftOut.contains(source) ? .leftOut : .merged
+        chart.apart.contains(source) ? .separate : chart.leftOut.contains(source) ? .leftOut
+            : chart.gapFill.contains(source) ? .fillsGaps : .merged
     }
 
     private func setUse(_ source: Int64, _ use: KeptApart.Use) {
