@@ -15,7 +15,8 @@ public enum ExtraMetrics {
     /// "WHOOP Recovery" from WHOOP → "Recovery (WHOOP)"; another key keeps its words.
     static func name(key: String, source: String) -> String {
         let words = SourceProfiles.extraName(key) ?? key
-        if !source.isEmpty, words.lowercased().hasPrefix(source.lowercased() + " ") {
+        guard !source.isEmpty else { return words }
+        if words.lowercased().hasPrefix(source.lowercased() + " ") {
             let rest = words.dropFirst(source.count + 1)
             return rest.prefix(1).uppercased() + rest.dropFirst() + " (\(source))"
         }
@@ -26,9 +27,10 @@ public enum ExtraMetrics {
     @discardableResult
     public static func sync(_ db: Database) throws -> Set<Int64> {
         guard let sleep = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [Summaries.sleepIdentifier]) else { return [] }
-        let sourceOf = try Devices.sourceOf(db)
-        let sourceNames = Dictionary(try Row.fetchAll(db, sql: "SELECT id, name FROM sources").map { ($0[0] as Int64, $0[1] as String) },
-                                     uniquingKeysWith: { a, _ in a })
+        // A device's source name, or its own before sources are built (the first import).
+        let sourceNames = Dictionary(try Row.fetchAll(db, sql: """
+            SELECT d.id, coalesce(s.name, trim(d.name)) FROM devices d LEFT JOIN sources s ON s.id = d.source_id
+            """).map { ($0[0] as Int64, $0[1] as String) }, uniquingKeysWith: { a, _ in a })
         // Candidate keys: an app's own (not Apple's), not bookkeeping, holding numbers.
         var keys: [(device: Int64, key: String)] = []
         for row in try Row.fetchAll(db, sql: """
@@ -44,12 +46,11 @@ public enum ExtraMetrics {
         }
         var changed: Set<Int64> = []
         for (device, key) in keys {
-            let source = sourceOf[device] ?? device
             let identifier = "\(prefix)\(Summaries.sleepIdentifier):\(key)"
             try db.execute(sql: """
                 INSERT INTO measures (identifier, name, unit, group_name, kind) VALUES (?, ?, '', 'Sleep', 'reading')
                 ON CONFLICT(identifier) DO NOTHING
-                """, arguments: [identifier, name(key: key, source: sourceNames[source] ?? "")])
+                """, arguments: [identifier, name(key: key, source: sourceNames[device] ?? "")])
             guard let measure = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [identifier]) else { continue }
             // The night's value: on the record that ends last.
             var best: [Int64: (end: Int64, value: Double, importID: Int64)] = [:]
