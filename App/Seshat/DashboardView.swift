@@ -158,7 +158,7 @@ struct TileSpan: LayoutValueKey {
     static let defaultValue = Value(width: 1, height: 1)
 }
 
-/// Four columns of fixed-height rows. Tiles are 1 or 2 columns wide and 1 or 2 rows tall, placed in
+/// Four columns of fixed-height rows. Tiles are 1 to 4 columns wide and 1 to 3 rows tall, placed in
 /// order at the first free spot, so the others make room when one moves or grows.
 struct DashboardGrid: Layout {
     var columns: Int
@@ -249,6 +249,7 @@ struct DashboardTile: View {
         .onTapGesture { if !dash.editing, let m = measure { model.dashboardPath.append(m) } }
         .onHover { hovering = $0 }
         .modifier(TileDrag(dash: dash, tile: tile))
+        .modifier(TileResizeHandles(dash: dash, tile: tile))
         .help(dash.editing || isWorkouts ? "" : "Open \(title)")
         .task(id: "\(tile.measureID)-\(range.rawValue)-\(dash.sourceID ?? 0)-\(model.version(of: tile.measureID))-\(dash.version)") { await load() }
     }

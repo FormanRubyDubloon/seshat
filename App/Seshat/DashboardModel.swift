@@ -157,6 +157,14 @@ final class DashboardModel {
         write({ try Boards.resize(tile: tile.id, width: w, height: h, $0) }, then: loadTiles)
     }
 
+    /// Dragging a tile's resize handle: shows the new size at once, and writes it when `save`
+    /// is set, at the end of the drag.
+    func setSize(_ id: Int64, width: Int, height: Int, save: Bool) {
+        let w = min(max(1, width), Tile.maxWidth), h = min(max(1, height), Tile.maxHeight)
+        changeTile(id) { if $0.width != w || $0.height != h { $0.width = w; $0.height = h } }
+        if save { write({ try Boards.resize(tile: id, width: w, height: h, $0) }, then: loadTiles) }
+    }
+
     func pin(_ tile: Tile, _ range: ChartRange?) {
         changeTile(tile.id) { $0.pinnedRange = range?.rawValue }
         write({ try Boards.pin(tile: tile.id, range: range?.rawValue, $0) }, then: loadTiles)
