@@ -29,6 +29,9 @@ public struct Tile: Sendable, Identifiable, Hashable {
     public static let workoutsID: Int64 = 0
     /// The sizes Resize steps through, in order: columns × rows.
     public static let sizes: [(Int, Int)] = [(1, 1), (2, 1), (1, 2), (2, 2)]
+    /// The largest a tile can be dragged to: the board's four columns, and three rows.
+    public static let maxWidth = 4
+    public static let maxHeight = 3
 
     public var nextSize: (Int, Int) {
         let i = Self.sizes.firstIndex { $0 == (width, height) } ?? -1
@@ -165,7 +168,7 @@ public enum Boards {
 
     public static func resize(tile: Int64, width: Int, height: Int, _ db: Database) throws {
         try db.execute(sql: "UPDATE tiles SET width = ?, height = ? WHERE id = ?",
-                       arguments: [max(1, min(2, width)), max(1, min(2, height)), tile])
+                       arguments: [max(1, min(Tile.maxWidth, width)), max(1, min(Tile.maxHeight, height)), tile])
     }
 
     /// Pins a tile to its own range, or unpins it with nil.

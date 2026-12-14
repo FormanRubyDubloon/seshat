@@ -78,3 +78,23 @@ import Testing
         #expect(f.average == 2)
     }
 }
+
+@Test func resizeKeepsWithinTheGrid() throws {
+    let database = try AppDatabase(url: FileManager.default.temporaryDirectory.appendingPathComponent("seshat-boards-\(UUID().uuidString).sqlite"))
+    try database.pool.write { db in
+        let board = try Boards.addBoard(named: "A", db)
+        let a = try Boards.append(measureID: 1, to: board, db)
+        let b = try Boards.append(measureID: 2, to: board, db)
+        try Boards.resize(tile: a, width: 4, height: 3, db)
+        try Boards.resize(tile: b, width: 9, height: 0, db)
+        let tiles = try Boards.tiles(board: board, db)
+        #expect(tiles.map { "\($0.width)x\($0.height)" } == ["4x3", "4x1"])
+    }
+}
+
+@Test func fullWidthAndTallTilesMakeRoom() {
+    // A full-width tile takes a row of its own; a three-row tile pushes the next past it.
+    let spots = GridPlacement.place([(1, 1), (4, 1), (1, 3), (3, 1)])
+    let expected: [(Int, Int)] = [(0, 0), (0, 1), (0, 2), (1, 2)]
+    #expect(spots == expected.map { GridPlacement.Spot(column: $0.0, row: $0.1) })
+}
