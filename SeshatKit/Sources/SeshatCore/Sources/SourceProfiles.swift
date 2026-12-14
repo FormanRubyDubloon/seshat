@@ -96,8 +96,21 @@ public enum SourceProfiles {
                 p.extras.append(Extra(key: key, name: name, count: n, low: lo, high: hi))
             }
         }
+        // Keys that read the same ("Meal" and "meal") are one extra.
         for (m, bySource) in out {
-            for s in bySource.keys { out[m]![s]!.extras.sort { $0.count > $1.count } }
+            for s in bySource.keys {
+                var merged: [Extra] = []
+                for e in out[m]![s]!.extras {
+                    if let i = merged.firstIndex(where: { $0.name.lowercased() == e.name.lowercased() }) {
+                        merged[i].count += e.count
+                        merged[i].low = [merged[i].low, e.low].compactMap { $0 }.min()
+                        merged[i].high = [merged[i].high, e.high].compactMap { $0 }.max()
+                    } else {
+                        merged.append(e)
+                    }
+                }
+                out[m]![s]!.extras = merged.sorted { $0.count > $1.count }
+            }
         }
         return out
     }
@@ -144,14 +157,16 @@ public enum SourceProfiles {
         for prefix in ["HKMetadataKey", "HK"] where bare.hasPrefix(prefix) && bare.count > prefix.count {
             bare = String(bare.dropFirst(prefix.count)); break
         }
-        guard key.hasPrefix("HK") else { return key }
+        // An app's own key with spaces ("WHOOP Recovery") stays as written; "analysisMethod" gets words.
+        guard key.hasPrefix("HK") || !key.contains(" ") else { return key }
         // "HeartRateMotionContext" → "Heart rate motion context"; "VO2MaxTestType" keeps "VO2".
         let spaced = bare
             .replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
             .replacingOccurrences(of: "([A-Z]+)([A-Z][a-z])", with: "$1 $2", options: .regularExpression)
-        return spaced.split(separator: " ").enumerated().map { i, w in
+        let text = spaced.split(separator: " ").enumerated().map { i, w in
             w.count > 1 && w.allSatisfy({ $0.isUppercase || $0.isNumber }) ? String(w) : i == 0 ? String(w) : w.lowercased()
         }.joined(separator: " ")
+        return text.prefix(1).uppercased() + text.dropFirst()
     }
 
     /// The sleep values, in a fixed order, as words.
@@ -189,7 +204,8 @@ public enum SourceProfiles {
         case .daily:
             return "One value a day"
         case .total:
-            return "A running total, in records of about \(duration(p.averageSeconds))"
+            return p.averageSeconds < 1 ? "A running total, as single moments"
+                : "A running total, in records of about \(duration(p.averageSeconds))"
         case .stretch:
             return "Stretches of about \(duration(p.averageSeconds))"
         case .readings:
@@ -199,8 +215,9 @@ public enum SourceProfiles {
             }
             guard p.days > 0 else { return "Readings" }
             let perDay = Double(p.records) / Double(p.days)
-            if perDay < 1.5 { return "About one a day, on \(p.days) days" }
-            return "About \(Int(perDay.rounded())) readings a day, on \(p.days) days"
+            let on = p.days == 1 ? "on 1 day" : "on \(p.days) days"
+            if perDay < 1.5 { return p.days == 1 ? "Readings on 1 day" : "About one a day, \(on)" }
+            return "About \(Int(perDay.rounded())) readings a day, \(on)"
         }
     }
 

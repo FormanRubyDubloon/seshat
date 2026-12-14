@@ -162,4 +162,5 @@ private func add(_ db: Database, _ measure: String, _ device: String, _ start: I
     #expect(SourceProfiles.extraName("HKMetadataKeySyncIdentifier") == nil)
     #expect(SourceProfiles.extraName("Withings User Identifier") == nil)
     #expect(SourceProfiles.extraName("Health Mate App Version") == nil)
+    #expect(SourceProfiles.extraName("analysisMethod") == "Analysis method")
 }
