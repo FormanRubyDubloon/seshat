@@ -56,6 +56,27 @@ if input == "merge" {
     }
     exit(0)
 }
+// `seshat-import sources [--db path]`: each source's kind, what is kept apart or left out, and what
+// each source gives per metric, timed.
+if input == "sources" {
+    for p in try SourceOrder.order(in: database) { print("  \(p.position + 1). \(p.name) [\(p.kind)]") }
+    let t = Date()
+    let profiles = try SourceProfiles.all(in: database)
+    print("Profiled every metric in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+    let list = try MeasureListItem.all(in: database)
+    for m in try KeptApart.overview(in: database) {
+        let item = list.first { $0.id == m.metricID }
+        print("\(m.name) [\(m.mergeKind.rawValue)] kinds: \(m.kinds.map(\.rawValue).joined(separator: ", "))")
+        for s in m.sources {
+            let p = profiles[m.metricID]?[s.sourceID]
+            let provides = p.map { SourceProfiles.provides($0, mergeKind: m.mergeKind, isSleep: item?.isSleep ?? false, isCategory: item?.kind == .category) } ?? "-"
+            print("  \(s.sourceName) [\(s.kind)] \(s.use.rawValue): \(provides)")
+            if let p, m.mergeKind == .total, let w = SourceProfiles.longRecordWarning(p, source: s.sourceName, metric: m.name) { print("    ! \(w)") }
+            if let p, let e = SourceProfiles.extrasText(p) { print("    extras: \(e)") }
+        }
+    }
+    exit(0)
+}
 // `seshat-import remerge [--db path]`: the app's background re-merge, metric by metric, timed.
 if input == "remerge" {
     // `--device <id>`: only the metrics that device records, as the Sources tab does.
