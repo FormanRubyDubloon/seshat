@@ -158,7 +158,7 @@ struct TileSpan: LayoutValueKey {
     static let defaultValue = Value(width: 1, height: 1)
 }
 
-/// Four columns of fixed-height rows. Tiles are 1 or 2 columns wide and 1 or 2 rows tall, placed in
+/// Four columns of fixed-height rows. Tiles are 1 to 4 columns wide and 1 to 3 rows tall, placed in
 /// order at the first free spot, so the others make room when one moves or grows.
 struct DashboardGrid: Layout {
     var columns: Int
@@ -218,7 +218,8 @@ struct DashboardTile: View {
                 Text(headline).font(Theme.headlineNumber).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
                 Text(unitLine).font(Theme.body).foregroundStyle(Theme.textSecondary).lineLimit(1)
             }
-            Text(changeLine).font(Theme.caption).foregroundStyle(Theme.textSecondary).lineLimit(1)
+            Text(changeLine).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                .lineLimit(figures?.apartWithData.isEmpty == false ? 2 : 1)
             TileChart(points: figures?.points ?? [], paired: figures?.pairedPoints ?? [], form: form)
                 .frame(maxHeight: .infinity)
                 .padding(.vertical, 4)
@@ -249,6 +250,7 @@ struct DashboardTile: View {
         .onTapGesture { if !dash.editing, let m = measure { model.dashboardPath.append(m) } }
         .onHover { hovering = $0 }
         .modifier(TileDrag(dash: dash, tile: tile))
+        .modifier(TileResizeHandles(dash: dash, tile: tile))
         .help(dash.editing || isWorkouts ? "" : "Open \(title)")
         .task(id: "\(tile.measureID)-\(range.rawValue)-\(dash.sourceID ?? 0)-\(model.version(of: tile.measureID))-\(dash.version)") { await load() }
     }
@@ -309,7 +311,10 @@ struct DashboardTile: View {
     private var changeLine: String {
         guard let f = figures else { return " " }
         guard f.average != nil else {
-            return f.lastData.map { "Nothing in this range. Last on \($0.formatted(.dateTime.day().month(.abbreviated).year()))" } ?? "No data yet"
+            let last = f.lastData.map { "Nothing in this range. Last on \($0.formatted(.dateTime.day().month(.abbreviated).year()))" } ?? "No data yet"
+            // A source kept apart from this metric may hold the recent data: say where it went.
+            guard let apart = f.apartWithData.first else { return last }
+            return "\(last). \(apart) has data in this range"
         }
         guard range != .all else { return "Across all history" }
         guard let a = f.average, let p = f.previousAverage else { return "Nothing before this to compare" }

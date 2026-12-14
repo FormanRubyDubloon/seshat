@@ -108,12 +108,14 @@ public enum KeptApart {
         try db.execute(sql: "DELETE FROM kept_apart WHERE source_id NOT IN (SELECT id FROM sources)")
 
         // Each wanted metric, made or renamed.
+        let chosen = try hasNames(db) ? "k.name" : "NULL"
         for row in try Row.fetchAll(db, sql: """
-            SELECT m.id, m.identifier, m.name, m.unit, m.group_name, m.kind, s.id AS source, s.name AS source_name
+            SELECT m.id, m.identifier, m.name, m.unit, m.group_name, m.kind, s.id AS source, s.name AS source_name,
+              \(chosen) AS chosen
             FROM kept_apart k JOIN measures m ON m.id = k.measure_id JOIN sources s ON s.id = k.source_id
             """) {
             let identifier = identifier(row["identifier"], source: row["source"])
-            let name = "\(row["name"] as String) (\(row["source_name"] as String))"
+            let name = (row["chosen"] as String?) ?? defaultName(row["name"], source: row["source_name"])
             try db.execute(sql: """
                 INSERT INTO measures (identifier, name, unit, group_name, kind, parent_id, apart_source) VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(identifier) DO UPDATE SET name = excluded.name, unit = excluded.unit, group_name = excluded.group_name,
@@ -140,6 +142,80 @@ public enum KeptApart {
               JOIN devices d ON d.id = md.device_id AND d.source_id = c.apart_source
               WHERE c.parent_id IS NOT NULL;
             """)
+    }
+
+    /// "Sleep (WHOOP)": a kept-apart metric's name until one is chosen.
+    public static func defaultName(_ metric: String, source: String) -> String { "\(metric) (\(source))" }
+
+    /// Names the metric a source kept apart from `measureID` makes. An empty name goes back to
+    /// "Metric (Source)". Merging the source back forgets the name.
+    public static func rename(measureID: Int64, sourceID: Int64, to name: String, in database: AppDatabase) throws {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        try database.pool.write { db in
+            try db.execute(sql: "UPDATE kept_apart SET name = ? WHERE measure_id = ? AND source_id = ?",
+                           arguments: [trimmed.isEmpty ? nil : trimmed, measureID, sourceID])
+            try sync(db)
+        }
+    }
+
+    /// One source of a metric, for the Settings tab that lists them.
+    public struct SourceRow: Sendable, Hashable, Identifiable {
+        public var id: Int64 { sourceID }
+        public var sourceID: Int64
+        public var sourceName: String
+        public var recordCount: Int
+        /// Kept apart: the metric it makes, and that metric's name.
+        public var ownMetricID: Int64?
+        public var ownName: String?
+        /// The name it would have, or has, before one is chosen.
+        public var defaultName: String
+        public var isApart: Bool { ownMetricID != nil }
+    }
+
+    /// A metric recorded by more than one source, and those sources.
+    public struct MetricRow: Sendable, Hashable, Identifiable {
+        public var id: Int64 { metricID }
+        public var metricID: Int64
+        public var name: String
+        public var group: String
+        public var sources: [SourceRow]
+    }
+
+    /// Every metric that more than one source records, or that has a source kept apart, by group and
+    /// name, with its sources, most records first.
+    public static func overview(in database: AppDatabase) throws -> [MetricRow] {
+        try database.pool.read { db in
+            guard try exists(db) else { return [] }
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT m.id, m.name, m.group_name, s.id AS source, s.name AS source_name, sum(md.record_count) AS n,
+                  c.id AS own, c.name AS own_name
+                FROM measures m
+                JOIN measure_devices md ON md.measure_id = m.id
+                JOIN devices d ON d.id = md.device_id
+                JOIN sources s ON s.id = d.source_id
+                LEFT JOIN measures c ON c.parent_id = m.id AND c.apart_source = s.id
+                WHERE m.parent_id IS NULL
+                GROUP BY m.id, s.id
+                ORDER BY m.group_name, m.name, n DESC
+                """)
+            var out: [MetricRow] = []
+            for row in rows {
+                let id: Int64 = row["id"]
+                if out.last?.metricID != id {
+                    out.append(MetricRow(metricID: id, name: row["name"], group: row["group_name"] ?? "", sources: []))
+                }
+                out[out.count - 1].sources.append(SourceRow(
+                    sourceID: row["source"], sourceName: row["source_name"], recordCount: row["n"],
+                    ownMetricID: row["own"], ownName: row["own_name"],
+                    defaultName: defaultName(row["name"], source: row["source_name"])))
+            }
+            return out.filter { $0.sources.count > 1 || $0.sources.contains(where: \.isApart) }
+        }
+    }
+
+    /// Whether the database has come as far as v13, which holds chosen names.
+    static func hasNames(_ db: Database) throws -> Bool {
+        try db.columns(in: "kept_apart").contains { $0.name == "name" }
     }
 
     /// Leaves out of a sum over `measure_devices` the rows that mirror a parent's.

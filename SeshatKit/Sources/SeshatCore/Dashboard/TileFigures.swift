@@ -17,6 +17,9 @@ public struct TileFigures: Sendable {
     public var sources: [String] = []
     /// When the measure last had data, for a tile with nothing in its range.
     public var lastData: Date?
+    /// For a tile with nothing in its range: the metrics split off from this one ("Sleep (WHOOP)")
+    /// that do have data in it, so the tile can say where the data went.
+    public var apartWithData: [String] = []
 
     public init() {}
 
@@ -75,6 +78,14 @@ public struct TileFigures: Sendable {
             SELECT max(bucket) FROM summaries WHERE measure_id = ? AND source_id = ? AND size = 'day'
             """, arguments: [m.id, sourceID]) {
             f.lastData = Date(timeIntervalSince1970: TimeInterval(last))
+        }
+        if f.average == nil, sourceID == 0, try db.columns(in: "measures").contains(where: { $0.name == "parent_id" }) {
+            f.apartWithData = try String.fetchAll(db, sql: """
+                SELECT c.name FROM measures c
+                WHERE c.parent_id = ? AND EXISTS (SELECT 1 FROM summaries x WHERE x.measure_id = c.id AND x.source_id = 0
+                    AND x.size = 'day' AND x.bucket >= ? AND x.bucket < ? AND x.count > 0)
+                ORDER BY c.name
+                """, arguments: [m.id, start, b])
         }
         return f
     }
