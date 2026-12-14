@@ -255,7 +255,7 @@ struct MergeCheckView: View {
     @State private var records: [DayRecord] = []
     @State private var adding: String?          // day being added, "" for a free choice
     @State private var separate: [String] = []  // sources kept apart from the metric
-    @State private var loadedFor: String?       // the metric and merge the figures were loaded for
+    @State private var loadedFor: String?       // the metric the figures were loaded for
 
     private var metric: CheckMetric? { metrics.first { $0.identifier == model.checkMetric } }
 
@@ -271,7 +271,7 @@ struct MergeCheckView: View {
                 Text("Type in what the Health app shows for a few days. This app puts its own merged figure beside each one, so a wrong merge shows up straight away.")
                     .font(Theme.body).fixedSize(horizontal: false, vertical: true)
 
-                if metric != nil, loadedFor != "\(model.checkMetric)-\(model.mergeVersion)" {
+                if metric != nil, loadedFor != model.checkMetric {
                     ProgressView("Working out this app's figures…").controlSize(.small).padding(.vertical, 8)
                 } else if let metric {
                     let matching = days.filter { $0.isMatch(metric.kind) }.count
@@ -410,10 +410,12 @@ struct MergeCheckView: View {
             ((try? MergeCheck.days(identifier: id, in: db)) ?? [], (try? MergeCheck.suggestedDays(identifier: id, in: db)) ?? [],
              (try? MergeCheck.separateSourceNames(identifier: id, in: db)) ?? [])
         }.value
+        // A load for a metric no longer chosen finishes in the background: drop its figures.
+        guard !Task.isCancelled, id == model.checkMetric else { return }
         days = result.0
         suggested = result.1
         separate = result.2
-        loadedFor = "\(id)-\(model.mergeVersion)"
+        loadedFor = id
         if let s = selected, !days.contains(where: { $0.day == s }) { selected = nil }
     }
 
