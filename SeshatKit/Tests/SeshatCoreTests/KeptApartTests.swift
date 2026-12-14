@@ -109,3 +109,48 @@ import Testing
     }
     #expect(all.average != nil && all.apartWithData.isEmpty)
 }
+
+/// The Settings list shows each metric with several sources, and a kept-apart metric can be
+/// renamed, and named back to "Metric (Source)" with an empty name.
+@Test func aKeptApartMetricCanBeRenamed() throws {
+    let database = try AppDatabase(url: FileManager.default.temporaryDirectory.appendingPathComponent("seshat-apart-name-\(UUID().uuidString).sqlite"))
+    let id = "HKQuantityTypeIdentifierRestingHeartRate"
+    let day = Merger.dayStart(key: "2026-12-05")!
+    try database.pool.write { db in
+        try db.execute(sql: "INSERT INTO measures (identifier, name, group_name, kind, unit) VALUES (?, 'Resting heart rate', 'Heart', 'reading', 'count/min')", arguments: [id])
+        try db.execute(sql: "INSERT INTO imports (id, kind, file_path, file_size, started_at, status) VALUES (1, 'export', '', 0, 0, 'finished')")
+        for (device, start, value) in [("Watch", day + 3600, 60.0), ("WHOOP", day + 3600, 53.0)] {
+            try db.execute(sql: "INSERT OR IGNORE INTO devices (name, kind) VALUES (?, 'app')", arguments: [device])
+            try db.execute(sql: """
+                INSERT INTO records (measure_id, device_id, start, end, value, import_id)
+                VALUES ((SELECT id FROM measures WHERE identifier = ?), (SELECT id FROM devices WHERE name = ?), ?, ?, ?, 1)
+                """, arguments: [id, device, start, start, value])
+        }
+        try Devices.refresh(db)
+        for (device, kind) in [("Watch", "watch"), ("WHOOP", "app")] {
+            try db.execute(sql: "UPDATE devices SET kind = ? WHERE name = ?", arguments: [kind, device])
+        }
+        try SourceOrder.build(db)
+        try Merger.mergeAll(db)
+    }
+    let rows = try KeptApart.overview(in: database)
+    #expect(rows.count == 1)
+    let row = try #require(rows.first)
+    #expect(row.name == "Resting heart rate" && row.group == "Heart" && row.sources.count == 2)
+    let whoop = try #require(row.sources.first { $0.isApart })
+    #expect(whoop.ownName == "Resting heart rate (WHOOP)")
+    #expect(row.sources.filter(\.isApart).count == 1)
+
+    func name() throws -> String? {
+        try MeasureListItem.all(in: database).first(where: \.isKeptApart)?.name
+    }
+    try KeptApart.rename(measureID: row.metricID, sourceID: whoop.sourceID, to: "  WHOOP resting HR ", in: database)
+    #expect(try name() == "WHOOP resting HR")
+    // A later sync, as after an import, keeps the chosen name.
+    try database.pool.write { db in try KeptApart.sync(db) }
+    #expect(try name() == "WHOOP resting HR")
+    #expect(try KeptApart.overview(in: database).first?.sources.first { $0.isApart }?.ownName == "WHOOP resting HR")
+    // Empty: back to the default.
+    try KeptApart.rename(measureID: row.metricID, sourceID: whoop.sourceID, to: "", in: database)
+    #expect(try name() == "Resting heart rate (WHOOP)")
+}

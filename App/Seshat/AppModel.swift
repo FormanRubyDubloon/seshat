@@ -58,12 +58,13 @@ enum ImportPhase: Equatable {
 }
 
 enum SettingsItem: String, Hashable, CaseIterable, Identifiable {
-    case sources, priorities, workouts, check, places, privacy, backup
+    case sources, priorities, metrics, workouts, check, places, privacy, backup
     var id: String { rawValue }
     var title: String {
         switch self {
         case .sources: "Sources"
         case .priorities: "Priorities"
+        case .metrics: "Separate Sources"
         case .workouts: "Workouts"
         case .check: "Check against Apple Health"
         case .places: "Places"
@@ -71,7 +72,7 @@ enum SettingsItem: String, Hashable, CaseIterable, Identifiable {
         case .backup: "iCloud backup"
         }
     }
-    var isEnabled: Bool { [.sources, .priorities, .check].contains(self) }
+    var isEnabled: Bool { [.sources, .priorities, .metrics, .check].contains(self) }
 }
 
 @MainActor

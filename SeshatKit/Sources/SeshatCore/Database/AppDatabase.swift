@@ -409,6 +409,10 @@ public final class AppDatabase: Sendable {
             // open: heart rate alone takes most of a minute.
             try db.execute(sql: "INSERT INTO app_state (name, value) VALUES ('kept_apart_remerge', '1')")
         }
+        m.registerMigration("v13-kept-apart-names") { db in
+            // A name chosen for a kept-apart metric; null keeps "Metric (Source)".
+            try db.execute(sql: "ALTER TABLE kept_apart ADD COLUMN name TEXT")
+        }
         return m
     }
 }

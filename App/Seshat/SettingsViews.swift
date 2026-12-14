@@ -30,6 +30,7 @@ struct SettingsView: View {
                     switch model.settingsItem ?? .sources {
                     case .check: MergeCheckView()
                     case .priorities: PrioritiesView()
+                    case .metrics: SeparateSourcesView()
                     default: SourcesView()
                     }
                 }
