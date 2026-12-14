@@ -113,6 +113,10 @@ final class AppModel {
         didSet { UserDefaults.standard.set(chartStyle.rawValue, forKey: "chartStyle") }
     }
 
+    /// The sources check waiting to be confirmed, shown as a sheet.
+    var sourceReview: [SourceReview.Row]?
+    @ObservationIgnored private var reviewTask: Task<Void, Never>?
+
     var phase: ImportPhase = .empty(message: nil)
     var snapshot = ImportSnapshot()
     var summary: ImportSummary?
@@ -153,6 +157,7 @@ final class AppModel {
                 startFeed(db)
                 // Metrics with a source newly kept apart, after the upgrade that added it.
                 if let pending = try KeptApart.takePendingRemerge(in: db) { remerge(measures: pending) }
+                checkSources()
             }
         } catch {
             startupError = error.localizedDescription
@@ -172,6 +177,7 @@ final class AppModel {
             self.summary = try? ImportSummary.load(db)
             self.mergeVersion += 1
             self.dashboard?.reload()
+            self.checkSources()   // a source seen for the first time in the feed
         }
     }
 
@@ -198,6 +204,28 @@ final class AppModel {
         NSLog("Seshat re-merge: \(remergeTotal) metrics in \(String(format: "%.1f", seconds)) s")
         RemergeBench.finished(seconds: seconds)
         mergeVersion += 1
+    }
+
+    /// Runs the sources check in the background, for metrics and sources not yet confirmed: after
+    /// the first import, and whenever a new source appears. Shows it when there is something to
+    /// ask; with nothing to ask, counts them as confirmed.
+    func checkSources() {
+        guard let db = database, sourceReview == nil, reviewTask == nil else { return }
+        reviewTask = Task { [weak self] in
+            let rows = await Task.detached(priority: .utility) { () -> [SourceReview.Row]? in
+                do {
+                    let rows = try SourceReview.pending(in: db)
+                    if rows.isEmpty { try SourceReview.markAllConfirmed(in: db) }
+                    return rows
+                } catch {
+                    NSLog("Seshat sources check: \(error)")
+                    return nil
+                }
+            }.value
+            guard let self else { return }
+            self.reviewTask = nil
+            if let rows, !rows.isEmpty { self.sourceReview = rows }
+        }
     }
 
     func loadMeasures() {
@@ -289,7 +317,7 @@ final class AppModel {
         timer = nil
         if let importer { snapshot = importer.progress.snapshot }
         importer = nil
-        if failure == nil && !cancelled { remerge() }
+        if failure == nil && !cancelled { remerge(); checkSources() }
         mergeVersion += 1
         summary = database.flatMap { try? ImportSummary.load($0) }
         if summary != nil, let database {

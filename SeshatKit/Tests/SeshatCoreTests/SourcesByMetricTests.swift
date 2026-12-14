@@ -164,3 +164,83 @@ private func add(_ db: Database, _ measure: String, _ device: String, _ start: I
     #expect(SourceProfiles.extraName("Health Mate App Version") == nil)
     #expect(SourceProfiles.extraName("analysisMethod") == "Analysis method")
 }
+
+/// The sources check: each other source of a metric is merged, left out or given a metric of its
+/// own named for what it measures, from what its records show.
+@Test func theSourcesCheckSuggestsWhatEachSourceIs() throws {
+    let database = try tempDB("review")
+    let rhr = "HKQuantityTypeIdentifierRestingHeartRate"
+    let energy = "HKQuantityTypeIdentifierActiveEnergyBurned"
+    let systolic = "HKQuantityTypeIdentifierBloodPressureSystolic"
+    try database.pool.write { db in
+        try addMeasures(db)
+        try db.execute(sql: """
+            INSERT INTO measures (identifier, name, group_name, kind, unit) VALUES
+              ('\(rhr)', 'Resting heart rate', 'Heart', 'reading', 'count/min'),
+              ('\(energy)', 'Active energy', 'Activity', 'total', 'kcal'),
+              ('\(systolic)', 'Blood pressure, systolic', 'Heart', 'reading', 'mmHg');
+            INSERT INTO hardware (description, name, manufacturer, model) VALUES ('relay', 'Apple Watch via Apple Health', 'Relay Co', 'Tracker');
+            """)
+        for d in 0..<20 {
+            let t = day + Int64(d) * 86400
+            // The watch: heart rate through the day, resting heart rate, energy.
+            for i in 0..<24 { try add(db, hr, "Watch", t + Int64(i) * 3600, t + Int64(i) * 3600, 70.0) }
+            try add(db, rhr, "Watch", t + 20 * 3600, t + 20 * 3600, 60.0)
+            for i in 0..<12 { try add(db, energy, "Watch", t + Int64(i) * 3600, t + Int64(i) * 3600 + 600, 20.0) }
+            try add(db, steps, "Watch", t + 3600, t + 4200, 500.0)
+            try add(db, steps, "Phone", t + 7200, t + 7800, 300.0)
+            // The band: heart rate in a workout only, sleep, and a resting heart rate at waking.
+            try add(db, sleep, "Band", t - 4 * 3600, t + 3 * 3600, "HKCategoryValueSleepAnalysisAsleepUnspecified")
+            try add(db, rhr, "Band", t + 3 * 3600, t + 3 * 3600, 52.0)
+            for i in 0..<30 { try add(db, hr, "Band", t + 17 * 3600 + Int64(i) * 60, t + 17 * 3600 + Int64(i) * 60, 120.0) }
+            try db.execute(sql: "INSERT OR IGNORE INTO devices (name) VALUES ('Band')")
+            try db.execute(sql: """
+                INSERT INTO workouts (activity_type, device_id, start, end, detail, import_id)
+                VALUES ('Run', (SELECT id FROM devices WHERE name = 'Band'), ?, ?, '{}', 1)
+                """, arguments: [t + 17 * 3600 - 60, t + 18 * 3600])
+            // A cuff: a heart rate with each blood pressure reading.
+            try add(db, systolic, "Cuff", t + 8 * 3600, t + 8 * 3600, 120.0)
+            try add(db, hr, "Cuff", t + 8 * 3600, t + 8 * 3600, 66.0)
+            // A tracker app passing on the watch's energy.
+            try add(db, energy, "Relay", t + 3600, t + 3600 + 1800, 25.0)
+        }
+        try db.execute(sql: "UPDATE records SET hardware_id = (SELECT id FROM hardware WHERE description = 'relay') WHERE device_id = (SELECT id FROM devices WHERE name = 'Relay')")
+        try Devices.refresh(db)
+        try db.execute(sql: "UPDATE devices SET kind = 'watch' WHERE name = 'Watch'")
+        try db.execute(sql: "UPDATE devices SET kind = 'phone' WHERE name = 'Phone'")
+        try SourceOrder.build(db)
+        try Merger.mergeAll(db)
+    }
+    let rows = try SourceReview.pending(in: database)
+    func row(_ metric: String, _ source: String) -> SourceReview.Row? { rows.first { $0.metric == metric && $0.source == source } }
+    #expect(row("Heart rate", "Band")?.suggested == .separate)
+    #expect(row("Heart rate", "Band")?.suggestedName == "Workout heart rate (Band)")
+    #expect(row("Resting heart rate", "Band")?.suggestedName == "Overnight resting heart rate (Band)")
+    #expect(row("Heart rate", "Cuff")?.suggestedName == "Heart rate at blood pressure check (Cuff)")
+    #expect(row("Active energy", "Relay")?.suggested == .leftOut)
+    #expect(row("Active energy", "Relay")?.finding == .copies)
+    // The phone fills the watch's gaps, as in Apple Health: nothing to ask.
+    #expect(row("Steps", "Phone") == nil)
+
+    // Applied: nothing is pending, and the choices stand.
+    let touched = try SourceReview.apply(rows.map { ($0, $0.suggested, $0.suggestedName) }, in: database)
+    try Remerger.run(database, only: touched)
+    #expect(try SourceReview.pending(in: database).isEmpty)
+    let names = try MeasureListItem.all(in: database).filter(\.isKeptApart).map(\.name)
+    #expect(names.contains("Workout heart rate (Band)"))
+    #expect(!names.contains("Heart rate (Band)"))
+    let hrID = try #require(rows.first { $0.metric == "Heart rate" }?.metricID)
+    #expect(try KeptApart.use(measureID: try #require(row("Active energy", "Relay")?.metricID), sourceID: try #require(row("Active energy", "Relay")?.sourceID), in: database) == .leftOut)
+
+    // A new source that measures the same as the watch, on as many days: the check asks about it only.
+    try database.pool.write { db in
+        for d in 0..<20 {
+            let t = day + Int64(d) * 86400
+            for i in 0..<24 { try add(db, hr, "Ring", t + Int64(i) * 3600 + 60, t + Int64(i) * 3600 + 60, 68.0) }
+        }
+        try Devices.refresh(db)
+    }
+    let next = try SourceReview.pending(in: database)
+    #expect(next.map(\.source) == ["Ring"])
+    #expect(next.first?.metricID == hrID && next.first?.finding == .sameMeasure && next.first?.rival == "Apple Watch" && next.first?.needsChoice == true)
+}

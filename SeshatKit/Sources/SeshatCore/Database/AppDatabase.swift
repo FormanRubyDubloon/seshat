@@ -437,6 +437,17 @@ public final class AppDatabase: Sendable {
                 try db.execute(sql: "INSERT OR IGNORE INTO app_state (name, value) VALUES ('kept_apart_remerge', '1')")
             }
         }
+        m.registerMigration("v15-source-reviews") { db in
+            // Each metric and source the user has confirmed on the sources check (`SourceReview`).
+            // Empty to start with, so the check is shown once on the data already held.
+            try db.execute(sql: """
+                CREATE TABLE source_reviews (
+                    measure_id INTEGER NOT NULL,
+                    source_id INTEGER NOT NULL,
+                    PRIMARY KEY (measure_id, source_id)
+                ) WITHOUT ROWID;
+                """)
+        }
         return m
     }
 }

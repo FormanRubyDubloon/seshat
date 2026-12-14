@@ -78,6 +78,19 @@ if input == "use" {
     print("Re-merged \(touched.count) metrics in \(String(format: "%.1f", Date().timeIntervalSince(t))) s")
     exit(0)
 }
+// `seshat-import review [--db path]`: the sources check's suggestions for every metric, timed.
+if input == "review" {
+    let t = Date()
+    let rows = try SourceReview.all(in: database)
+    print("Checked in \(String(format: "%.2f", Date().timeIntervalSince(t))) s; \(try SourceReview.pending(in: database).count) pending")
+    for r in rows {
+        let name = r.suggestedName.map { " as \"\($0)\"" } ?? ""
+        let rival = r.rival.map { " (or keep it instead of \($0))" } ?? ""
+        print("\(r.metric) · \(r.source): \(r.current.rawValue) -> \(r.suggested.rawValue)\(name)\(rival)\(r.needsChoice ? " [choose]" : "")")
+        print("    \(r.reason)")
+    }
+    exit(0)
+}
 // `seshat-import sources [--db path]`: each source's kind, what is kept apart or left out, and what
 // each source gives per metric, timed.
 if input == "sources" {
