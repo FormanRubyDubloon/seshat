@@ -56,6 +56,8 @@ public enum Devices {
     /// Rebuilds per-measure counts, each device's counts and dates, its kind, and a source for
     /// any device without one. Run after every full import.
     public static func refresh(_ db: Database) throws {
+        // Nightly values from apps' extras on their sleep records ("Recovery (WHOOP)").
+        if try db.tableExists("source_reviews") { try ExtraMetrics.sync(db) }
         try db.execute(sql: """
             DELETE FROM measure_devices;
             INSERT INTO measure_devices (measure_id, device_id, record_count, first, last)

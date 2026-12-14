@@ -457,6 +457,20 @@ public final class AppDatabase: Sendable {
             // A source the user has already left out of a metric is a choice made: not asked again.
             try db.execute(sql: "INSERT OR IGNORE INTO source_reviews (measure_id, source_id) SELECT measure_id, source_id FROM left_out")
         }
+        m.registerMigration("v16-extra-metrics") { db in
+            // Apps' nightly extras on sleep records become metrics of their own ("Recovery (WHOOP)").
+            let added = try ExtraMetrics.sync(db)
+            guard !added.isEmpty else { return }
+            let ids = added.map(String.init).joined(separator: ",")
+            try db.execute(sql: """
+                INSERT INTO measure_devices (measure_id, device_id, record_count, first, last)
+                  SELECT measure_id, device_id, count(*), min(start), max(end) FROM records WHERE measure_id IN (\(ids)) GROUP BY measure_id, device_id
+                """)
+            for id in added {
+                try Merger.merge(measureID: id, db)
+                try Summaries.build(measureID: id, db)
+            }
+        }
         return m
     }
 }

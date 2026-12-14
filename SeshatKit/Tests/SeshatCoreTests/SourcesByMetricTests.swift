@@ -273,3 +273,30 @@ private func add(_ db: Database, _ measure: String, _ device: String, _ start: I
     #expect(try value(1) == 700)
     #expect(try KeptApart.use(measureID: row.metricID, sourceID: diary.sourceID, in: database) == .fillsGaps)
 }
+
+/// A band's nightly extra on its sleep records becomes a metric of its own: one value a night,
+/// the one on the record that ends last.
+@Test func aNightlyExtraBecomesAMetric() throws {
+    let database = try tempDB("extra")
+    try database.pool.write { db in
+        try addMeasures(db)
+        for d in 0..<35 {
+            let t = day + Int64(d) * 86400
+            let meta = #"{"WHOOP Recovery":"\#(40 + d)","HKMetadataKeySyncIdentifier":"whoop://sleep/\#(d)"}"#
+            try add(db, sleep, "WHOOP", t - 4 * 3600, t + 2 * 3600, "HKCategoryValueSleepAnalysisAsleepUnspecified", metadata: meta)
+            try add(db, sleep, "WHOOP", t + 2 * 3600, t + 2 * 3600 + 600, "HKCategoryValueSleepAnalysisAwake", metadata: meta)
+        }
+        try Devices.refresh(db)
+        try Merger.mergeAll(db)
+    }
+    let recovery = try #require(try MeasureListItem.all(in: database).first { $0.name == "Recovery (WHOOP)" })
+    #expect(recovery.group == "Sleep")
+    let values = try database.pool.read { db in
+        try Double.fetchAll(db, sql: "SELECT value FROM merged WHERE measure_id = ? ORDER BY start", arguments: [recovery.id])
+    }
+    #expect(values.count == 35 && values.first == 40 && values.last == 74)
+    // Again, as after the next import: nothing doubles.
+    try database.pool.write { db in try Devices.refresh(db) }
+    let count = try database.pool.read { db in try Int.fetchOne(db, sql: "SELECT count(*) FROM records WHERE measure_id = ?", arguments: [recovery.id]) }
+    #expect(count == 35)
+}
