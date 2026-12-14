@@ -198,8 +198,8 @@ import Testing
 
     // By source: the watch used, WHOOP kept separate and not counted.
     let records = try MergeCheck.records(identifier: id, day: "2026-12-05", in: database)
-    let watch = try #require(records.first { $0.source == "Watch" })
-    let whoop = try #require(records.first { $0.source == "WHOOP" })
+    let watch = try #require(records.first { $0.device == "Watch" })
+    let whoop = try #require(records.first { $0.device == "WHOOP" })
     #expect(!watch.isSeparate && watch.counted == 1000)
     #expect(whoop.isSeparate && whoop.counted == 0)
     // The kept-apart metric isn't offered for checking.
