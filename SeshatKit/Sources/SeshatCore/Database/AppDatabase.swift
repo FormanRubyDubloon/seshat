@@ -413,6 +413,30 @@ public final class AppDatabase: Sendable {
             // A name chosen for a kept-apart metric; null keeps "Metric (Source)".
             try db.execute(sql: "ALTER TABLE kept_apart ADD COLUMN name TEXT")
         }
+        m.registerMigration("v14-left-out-and-bands") { db in
+            // A source can be left out of one metric altogether (`KeptApart.Use.leftOut`).
+            try db.execute(sql: """
+                CREATE TABLE left_out (
+                    measure_id INTEGER NOT NULL,
+                    source_id INTEGER NOT NULL,
+                    PRIMARY KEY (measure_id, source_id)
+                ) WITHOUT ROWID;
+                """)
+            // Defaults now go to each fitness band once, by its source's id. A database whose
+            // defaults were already set (by name) counts every source it has as done, so nothing
+            // the user has chosen changes.
+            if try String.fetchOne(db, sql: "SELECT value FROM app_state WHERE name = 'kept_apart_defaults'") != nil {
+                let ids = try Int64.fetchAll(db, sql: "SELECT id FROM sources ORDER BY id").map(String.init).joined(separator: ",")
+                try db.execute(sql: "UPDATE app_state SET value = ? WHERE name = 'kept_apart_defaults'", arguments: [ids])
+            }
+            // Bands are told apart by their records: sort the devices again.
+            let before = try Int.fetchOne(db, sql: "SELECT count(*) FROM kept_apart") ?? 0
+            try Devices.classify(db)
+            try KeptApart.sync(db)
+            if try Int.fetchOne(db, sql: "SELECT count(*) FROM kept_apart") ?? 0 != before {
+                try db.execute(sql: "INSERT OR IGNORE INTO app_state (name, value) VALUES ('kept_apart_remerge', '1')")
+            }
+        }
         return m
     }
 }

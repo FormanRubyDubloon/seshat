@@ -13,14 +13,33 @@ import GRDB
 /// The choice is held per metric and source in `kept_apart`, so later groupings of sources can build
 /// on it.
 public enum KeptApart {
-    /// Kept apart from the start: WHOOP, for the metrics where it and the watch measure differently.
+    /// Kept apart from the start: any fitness band (an app worn day and night, told apart by its
+    /// records rather than its name), for the metrics where a band and a watch measure differently.
     /// Respiratory rate and blood oxygen agree closely and stay merged.
-    static let defaultSource = "WHOOP"
+    static let defaultKind = DeviceKind.band.rawValue
     static let defaultMetrics = [
         "HKQuantityTypeIdentifierRestingHeartRate", "HKQuantityTypeIdentifierHeartRate",
         "HKQuantityTypeIdentifierActiveEnergyBurned", "HKQuantityTypeIdentifierStepCount",
         "HKCategoryTypeIdentifierSleepAnalysis",
     ]
+
+    /// How a source takes part in one metric.
+    public enum Use: String, Sendable, CaseIterable, Hashable {
+        /// In the metric's merge, by the priority order.
+        case merged
+        /// Out of the merge, as a metric of its own.
+        case separate
+        /// Out of the metric altogether, such as a journal app's writing time in mindful minutes.
+        case leftOut
+
+        public var title: String {
+            switch self {
+            case .merged: "Merged"
+            case .separate: "Separate"
+            case .leftOut: "Left out"
+            }
+        }
+    }
 
     /// A kept-apart metric's identifier is its parent's, then "@" and the source's id.
     public static func base(_ identifier: String) -> String {
@@ -45,7 +64,8 @@ public enum KeptApart {
         }
         let leftOut = Set(try Int64.fetchAll(db, sql: """
             SELECT d.id FROM devices d JOIN kept_apart k ON k.source_id = d.source_id WHERE k.measure_id = ?
-            """, arguments: [measureID]))
+            \(try hasLeftOut(db) ? "UNION SELECT d.id FROM devices d JOIN left_out l ON l.source_id = d.source_id WHERE l.measure_id = ?" : "")
+            """, arguments: try hasLeftOut(db) ? [measureID, measureID] : [measureID]))
         return Scope(records: measureID, leftOut: leftOut, isApart: false)
     }
 
@@ -62,6 +82,9 @@ public enum KeptApart {
     public static func set(measureID: Int64, sourceID: Int64, apart: Bool, in database: AppDatabase) throws -> Set<Int64> {
         try database.pool.write { db in
             if apart {
+                if try hasLeftOut(db) {
+                    try db.execute(sql: "DELETE FROM left_out WHERE measure_id = ? AND source_id = ?", arguments: [measureID, sourceID])
+                }
                 try db.execute(sql: "INSERT OR IGNORE INTO kept_apart (measure_id, source_id) VALUES (?, ?)", arguments: [measureID, sourceID])
             } else {
                 try db.execute(sql: "DELETE FROM kept_apart WHERE measure_id = ? AND source_id = ?", arguments: [measureID, sourceID])
@@ -72,6 +95,38 @@ public enum KeptApart {
                                               arguments: [measureID, sourceID]) { ids.insert(child) }
             return ids
         }
+    }
+
+    /// The sources left out of a metric altogether.
+    public static func leftOut(measureID: Int64, in database: AppDatabase) throws -> Set<Int64> {
+        try database.pool.read { db in
+            guard try hasLeftOut(db) else { return [] }
+            return Set(try Int64.fetchAll(db, sql: "SELECT source_id FROM left_out WHERE measure_id = ?", arguments: [measureID]))
+        }
+    }
+
+    /// How a source takes part in a metric.
+    public static func use(measureID: Int64, sourceID: Int64, in database: AppDatabase) throws -> Use {
+        if try sources(measureID: measureID, in: database).contains(sourceID) { return .separate }
+        if try leftOut(measureID: measureID, in: database).contains(sourceID) { return .leftOut }
+        return .merged
+    }
+
+    /// Merges a source into a metric, keeps it separate, or leaves it out. Returns the metrics to
+    /// merge again: the metric and, while it is or was separate, the source's own metric.
+    @discardableResult
+    public static func setUse(_ use: Use, measureID: Int64, sourceID: Int64, in database: AppDatabase) throws -> Set<Int64> {
+        var touched = try set(measureID: measureID, sourceID: sourceID, apart: use == .separate, in: database)
+        try database.pool.write { db in
+            guard try hasLeftOut(db) else { return }
+            if use == .leftOut {
+                try db.execute(sql: "INSERT OR IGNORE INTO left_out (measure_id, source_id) VALUES (?, ?)", arguments: [measureID, sourceID])
+            } else {
+                try db.execute(sql: "DELETE FROM left_out WHERE measure_id = ? AND source_id = ?", arguments: [measureID, sourceID])
+            }
+        }
+        touched.insert(measureID)
+        return touched
     }
 
     /// The metrics to merge again after the upgrade that set the defaults, once; nil when none.
@@ -96,16 +151,11 @@ public enum KeptApart {
     /// from their parents. Run whenever the parents' counts or the sources change.
     public static func sync(_ db: Database) throws {
         guard try exists(db) else { return }
-        let done = try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM app_state WHERE name = 'kept_apart_defaults')") ?? false
-        if !done, let whoop = try Int64.fetchOne(db, sql: "SELECT id FROM sources WHERE name = ? ORDER BY id LIMIT 1", arguments: [defaultSource]) {
-            for identifier in defaultMetrics {
-                try db.execute(sql: """
-                    INSERT OR IGNORE INTO kept_apart (measure_id, source_id) SELECT id, ? FROM measures WHERE identifier = ?
-                    """, arguments: [whoop, identifier])
-            }
-            try db.execute(sql: "INSERT INTO app_state (name, value) VALUES ('kept_apart_defaults', '1')")
-        }
+        try applyDefaults(db)
         try db.execute(sql: "DELETE FROM kept_apart WHERE source_id NOT IN (SELECT id FROM sources)")
+        if try hasLeftOut(db) {
+            try db.execute(sql: "DELETE FROM left_out WHERE source_id NOT IN (SELECT id FROM sources)")
+        }
 
         // Each wanted metric, made or renamed.
         let chosen = try hasNames(db) ? "k.name" : "NULL"
@@ -144,6 +194,32 @@ public enum KeptApart {
             """)
     }
 
+    /// Keeps each fitness band apart from the default metrics, once per source: the first time it is
+    /// seen as a band. Later choices are the user's, so a band merged back stays merged.
+    ///
+    /// `app_state.kept_apart_defaults` holds the ids of the sources already given their defaults.
+    /// Before bands were told apart by their records it held "1", once the band named in the code
+    /// had been set apart: the v14 upgrade turns that into the sources there were then.
+    static func applyDefaults(_ db: Database) throws {
+        let stored = try String.fetchOne(db, sql: "SELECT value FROM app_state WHERE name = 'kept_apart_defaults'")
+        let done = Set((stored ?? "").split(separator: ",").compactMap { Int64($0) })
+        let bands = try Int64.fetchAll(db, sql: "SELECT id FROM sources WHERE kind = ? ORDER BY position", arguments: [defaultKind])
+            .filter { !done.contains($0) }
+        guard !bands.isEmpty else { return }
+        for band in bands {
+            for identifier in defaultMetrics {
+                try db.execute(sql: """
+                    INSERT OR IGNORE INTO kept_apart (measure_id, source_id) SELECT id, ? FROM measures WHERE identifier = ?
+                    """, arguments: [band, identifier])
+            }
+        }
+        let value = done.union(bands).sorted().map(String.init).joined(separator: ",")
+        try db.execute(sql: """
+            INSERT INTO app_state (name, value) VALUES ('kept_apart_defaults', ?)
+            ON CONFLICT(name) DO UPDATE SET value = excluded.value
+            """, arguments: [value])
+    }
+
     /// "Sleep (WHOOP)": a kept-apart metric's name until one is chosen.
     public static func defaultName(_ metric: String, source: String) -> String { "\(metric) (\(source))" }
 
@@ -169,7 +245,12 @@ public enum KeptApart {
         public var ownName: String?
         /// The name it would have, or has, before one is chosen.
         public var defaultName: String
+        /// Left out of the metric altogether.
+        public var isLeftOut: Bool = false
+        /// What the source is: watch, phone, fitness band, app or not sorted (`DeviceKind`).
+        public var kind: String = DeviceKind.app.rawValue
         public var isApart: Bool { ownMetricID != nil }
+        public var use: Use { isApart ? .separate : isLeftOut ? .leftOut : .merged }
     }
 
     /// A metric recorded by more than one source, and those sources.
@@ -179,6 +260,15 @@ public enum KeptApart {
         public var name: String
         public var group: String
         public var sources: [SourceRow]
+        public var mergeKind: MergeKind = .readings
+
+        /// The kinds of source that write the metric, such as a watch and an app, in the order of
+        /// `DeviceKind`. More than one is worth a look: an app may log something else under the
+        /// same metric, such as a journal's writing time as mindful minutes.
+        public var kinds: [DeviceKind] {
+            let present = Set(sources.map(\.kind))
+            return DeviceKind.allCases.filter { present.contains($0.rawValue) }
+        }
     }
 
     /// Every metric that more than one source records, or that has a source kept apart, by group and
@@ -187,8 +277,9 @@ public enum KeptApart {
         try database.pool.read { db in
             guard try exists(db) else { return [] }
             let rows = try Row.fetchAll(db, sql: """
-                SELECT m.id, m.name, m.group_name, s.id AS source, s.name AS source_name, sum(md.record_count) AS n,
-                  c.id AS own, c.name AS own_name
+                SELECT m.id, m.identifier, m.name, m.group_name, s.id AS source, s.name AS source_name, s.kind AS source_kind,
+                  sum(md.record_count) AS n, c.id AS own, c.name AS own_name,
+                  \(try hasLeftOut(db) ? "EXISTS (SELECT 1 FROM left_out l WHERE l.measure_id = m.id AND l.source_id = s.id)" : "0") AS left_out
                 FROM measures m
                 JOIN measure_devices md ON md.measure_id = m.id
                 JOIN devices d ON d.id = md.device_id
@@ -202,14 +293,16 @@ public enum KeptApart {
             for row in rows {
                 let id: Int64 = row["id"]
                 if out.last?.metricID != id {
-                    out.append(MetricRow(metricID: id, name: row["name"], group: row["group_name"] ?? "", sources: []))
+                    out.append(MetricRow(metricID: id, name: row["name"], group: row["group_name"] ?? "", sources: [],
+                                         mergeKind: MergeKind.of(row["identifier"])))
                 }
                 out[out.count - 1].sources.append(SourceRow(
                     sourceID: row["source"], sourceName: row["source_name"], recordCount: row["n"],
                     ownMetricID: row["own"], ownName: row["own_name"],
-                    defaultName: defaultName(row["name"], source: row["source_name"])))
+                    defaultName: defaultName(row["name"], source: row["source_name"]),
+                    isLeftOut: row["left_out"], kind: row["source_kind"] ?? DeviceKind.app.rawValue))
             }
-            return out.filter { $0.sources.count > 1 || $0.sources.contains(where: \.isApart) }
+            return out.filter { $0.sources.count > 1 || $0.sources.contains { $0.use != .merged } }
         }
     }
 
@@ -220,6 +313,9 @@ public enum KeptApart {
 
     /// Leaves out of a sum over `measure_devices` the rows that mirror a parent's.
     static let notMirrored = "measure_id NOT IN (SELECT id FROM measures WHERE parent_id IS NOT NULL)"
+
+    /// Whether the database has come as far as v14, which can leave a source out of a metric.
+    static func hasLeftOut(_ db: Database) throws -> Bool { try db.tableExists("left_out") }
 
     /// Whether the database has come as far as v12.
     static func exists(_ db: Database) throws -> Bool { try db.tableExists("kept_apart") }

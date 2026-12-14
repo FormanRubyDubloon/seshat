@@ -5,6 +5,9 @@ import GRDB
 /// (step 2 of the second brief).
 public enum DeviceKind: String, Sendable, CaseIterable {
     case watch, phone, app
+    /// An app for something worn day and night, such as a fitness band or a ring: told apart by what
+    /// it records, not by its name (see `Devices.bandEvidence`).
+    case band
     /// The export didn't say clearly enough. Shown as "Not sorted".
     case unsorted
 
@@ -13,6 +16,7 @@ public enum DeviceKind: String, Sendable, CaseIterable {
         case .watch: "Watch"
         case .phone: "Phone"
         case .app: "App"
+        case .band: "Fitness band"
         case .unsorted: "Not sorted"
         }
     }
@@ -189,10 +193,65 @@ public enum Devices {
     /// Sets every device's kind from the evidence.
     static func classify(_ db: Database) throws {
         let evidence = try evidence(db)
+        let worn = try bandEvidence(db)
         for id in try Int64.fetchAll(db, sql: "SELECT id FROM devices") {
-            let (kind, reason) = Self.kind(for: evidence[id] ?? Evidence())
+            var (kind, reason) = Self.kind(for: evidence[id] ?? Evidence())
+            if kind == .app, let w = worn[id], w.isBand {
+                kind = .band
+                reason = w.reason
+            }
             try db.execute(sql: "UPDATE devices SET kind = ?, kind_reason = ? WHERE id = ?", arguments: [kind.rawValue, reason, id])
         }
+        // An app's source follows its device when that is all it holds.
+        try db.execute(sql: """
+            UPDATE sources SET kind = d.kind
+              FROM (SELECT source_id, min(kind) AS kind FROM devices GROUP BY source_id HAVING count(*) = 1) AS d
+              WHERE d.source_id = sources.id AND sources.is_app = 1 AND d.kind IN ('app', 'band', 'unsorted')
+            """)
+    }
+
+    /// What an app's records say about being worn: heart rate on how many days, how often on those
+    /// days, and sleep on how many nights.
+    public struct Worn: Sendable, Hashable {
+        public var heartRateDays = 0
+        public var heartRateReadings = 0
+        public var sleepNights = 0
+        public var perDay: Double { heartRateDays == 0 ? 0 : Double(heartRateReadings) / Double(heartRateDays) }
+
+        /// Worn day and night: heart rate on at least two weeks of days, at least once an hour on
+        /// average, and sleep on at least a week of nights. A blood pressure cuff or a scale writes a
+        /// heart rate a day at most; a chest strap's app writes heart rate in workouts but no sleep.
+        public var isBand: Bool { heartRateDays >= 14 && perDay >= 24 && sleepNights >= 7 }
+
+        public var reason: String {
+            "Worn day and night: heart rate on \(heartRateDays) days, about \(Int(perDay.rounded())) readings a day, and sleep on \(sleepNights) nights."
+        }
+    }
+
+    static let heartRate = "HKQuantityTypeIdentifierHeartRate"
+    static let sleep = "HKCategoryTypeIdentifierSleepAnalysis"
+
+    /// Heart rate and sleep per device. Read from the records, so any band or ring counts, whatever
+    /// it is called.
+    public static func bandEvidence(_ db: Database) throws -> [Int64: Worn] {
+        var out: [Int64: Worn] = [:]
+        if let hr = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [heartRate]) {
+            for row in try Row.fetchAll(db, sql: """
+                SELECT device_id, count(*) AS n, count(DISTINCT start / 86400) AS days FROM records WHERE measure_id = ? GROUP BY device_id
+                """, arguments: [hr]) {
+                out[row["device_id"], default: Worn()].heartRateReadings = row["n"]
+                out[row["device_id"], default: Worn()].heartRateDays = row["days"]
+            }
+        }
+        if let sl = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [sleep]) {
+            // A night counts on the day it ends.
+            for row in try Row.fetchAll(db, sql: """
+                SELECT device_id, count(DISTINCT end / 86400) AS nights FROM records WHERE measure_id = ? GROUP BY device_id
+                """, arguments: [sl]) {
+                out[row["device_id"], default: Worn()].sleepNights = row["nights"]
+            }
+        }
+        return out
     }
 
     /// The first step's sources: each device a source of its own, with the same id. Kept as it was
