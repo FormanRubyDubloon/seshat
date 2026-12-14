@@ -255,6 +255,7 @@ struct MergeCheckView: View {
     @State private var records: [DayRecord] = []
     @State private var adding: String?          // day being added, "" for a free choice
     @State private var separate: [String] = []  // sources kept apart from the metric
+    @State private var loadedFor: String?       // the metric and merge the figures were loaded for
 
     private var metric: CheckMetric? { metrics.first { $0.identifier == model.checkMetric } }
 
@@ -270,7 +271,9 @@ struct MergeCheckView: View {
                 Text("Type in what the Health app shows for a few days. This app puts its own merged figure beside each one, so a wrong merge shows up straight away.")
                     .font(Theme.body).fixedSize(horizontal: false, vertical: true)
 
-                if let metric {
+                if metric != nil, loadedFor != "\(model.checkMetric)-\(model.mergeVersion)" {
+                    ProgressView("Working out this app's figures…").controlSize(.small).padding(.vertical, 8)
+                } else if let metric {
                     let matching = days.filter { $0.isMatch(metric.kind) }.count
                     Text("\(metric.kind.title): compares \(metric.figure), and matches \(metric.kind == .daily ? "within 1 \(metric.displayUnit.isEmpty ? "unit" : metric.displayUnit)" : "within 1%").")
                         .font(Theme.caption).foregroundStyle(Theme.textSecondary)
@@ -410,6 +413,7 @@ struct MergeCheckView: View {
         days = result.0
         suggested = result.1
         separate = result.2
+        loadedFor = "\(id)-\(model.mergeVersion)"
         if let s = selected, !days.contains(where: { $0.day == s }) { selected = nil }
     }
 
@@ -557,7 +561,9 @@ struct DayRecordsView: View {
                 } label: {
                     HStack {
                         let isSeparate = rows.contains(where: \.isSeparate)
-                        Text(isSeparate ? (source.isEmpty ? "Unnamed source" : source) : "\((rows.first?.position ?? 0) + 1). \(source.isEmpty ? "Unnamed source" : source)")
+                        // Apple Health's own totals and separate sources have no place in the order.
+                        let position = rows.first?.position ?? 0
+                        Text(isSeparate || position >= 1_000_000 ? (source.isEmpty ? "Unnamed source" : source) : "\(position + 1). \(source.isEmpty ? "Unnamed source" : source)")
                         let devices = Set(rows.map(\.device)).count
                         if devices > 1 { CountBadge(text: "\(devices) devices") }
                         Spacer()
