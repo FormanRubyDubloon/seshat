@@ -181,7 +181,7 @@ private func add(_ db: Database, _ measure: String, _ device: String, _ start: I
               ('\(systolic)', 'Blood pressure, systolic', 'Heart', 'reading', 'mmHg');
             INSERT INTO hardware (description, name, manufacturer, model) VALUES ('relay', 'Apple Watch via Apple Health', 'Relay Co', 'Tracker');
             """)
-        for d in 0..<20 {
+        for d in 0..<40 {
             let t = day + Int64(d) * 86400
             // The watch: heart rate through the day, resting heart rate, energy.
             for i in 0..<24 { try add(db, hr, "Watch", t + Int64(i) * 3600, t + Int64(i) * 3600, 70.0) }
@@ -234,7 +234,7 @@ private func add(_ db: Database, _ measure: String, _ device: String, _ start: I
 
     // A new source that measures the same as the watch, on as many days: the check asks about it only.
     try database.pool.write { db in
-        for d in 0..<20 {
+        for d in 0..<40 {
             let t = day + Int64(d) * 86400
             for i in 0..<24 { try add(db, hr, "Ring", t + Int64(i) * 3600 + 60, t + Int64(i) * 3600 + 60, 68.0) }
         }

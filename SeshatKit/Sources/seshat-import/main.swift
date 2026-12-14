@@ -78,6 +78,50 @@ if input == "use" {
     print("Re-merged \(touched.count) metrics in \(String(format: "%.1f", Date().timeIntervalSince(t))) s")
     exit(0)
 }
+// `seshat-import review [--db path] [--pending] [--apply]`: the sources check's suggestions,
+// timed. --pending shows only those not yet confirmed; --apply accepts them as the sheet would
+// with nothing changed (the main source kept, names as suggested) and re-merges.
+if input == "review" {
+    let t = Date()
+    let pendingOnly = args.contains("--pending") || args.contains("--apply")
+    let rows = pendingOnly ? try SourceReview.pending(in: database) : try SourceReview.all(in: database)
+    print("Checked in \(String(format: "%.2f", Date().timeIntervalSince(t))) s; \(rows.count) rows")
+    for r in rows {
+        let name = r.suggestedName.map { " as \"\($0)\"" } ?? ""
+        let rival = r.rival.map { " (or keep it instead of \($0))" } ?? ""
+        print("\(r.metric) · \(r.source): \(r.current.rawValue) -> \(r.suggested.rawValue)\(name)\(rival)\(r.needsChoice ? " [choose]" : "")")
+        print("    \(r.reason)")
+    }
+    if args.contains("--apply") {
+        let touched = try SourceReview.apply(rows.map { ($0, $0.suggested, $0.suggestedName) }, in: database)
+        let t2 = Date()
+        try Remerger.run(database, only: touched)
+        print("Applied; re-merged \(touched.count) metrics in \(String(format: "%.1f", Date().timeIntervalSince(t2))) s")
+    }
+    exit(0)
+}
+// `seshat-import use <source name> <merged|separate|leftOut> <metric identifier>... [--db path]`:
+// sets how a source takes part in each metric, as Settings › Separate Sources does, then re-merges them.
+if input == "use" {
+    let rest = args.dropFirst().filter { !$0.hasPrefix("--") && $0 != dbURL.path }
+    guard rest.count >= 3, let use = KeptApart.Use(rawValue: rest[rest.startIndex + 1]) else {
+        print("usage: seshat-import use <source name> <merged|separate|leftOut> <metric identifier>... [--db path]"); exit(2)
+    }
+    let sourceName = rest[rest.startIndex]
+    guard let source = try SourceOrder.order(in: database).first(where: { $0.name == sourceName }) else { print("No source \(sourceName)"); exit(1) }
+    var touched: Set<Int64> = []
+    for identifier in rest.dropFirst(2) {
+        guard let id = try database.pool.read({ try Int64.fetchOne($0, sql: "SELECT id FROM measures WHERE identifier = ? AND parent_id IS NULL", arguments: [identifier]) }) else {
+            print("No metric \(identifier)"); exit(1)
+        }
+        touched.formUnion(try KeptApart.setUse(use, measureID: id, sourceID: source.sourceID, in: database))
+        print("\(sourceName) \(use.rawValue) in \(identifier)")
+    }
+    let t = Date()
+    try Remerger.run(database, only: touched)
+    print("Re-merged \(touched.count) metrics in \(String(format: "%.1f", Date().timeIntervalSince(t))) s")
+    exit(0)
+}
 // `seshat-import review [--db path]`: the sources check's suggestions for every metric, timed.
 if input == "review" {
     let t = Date()

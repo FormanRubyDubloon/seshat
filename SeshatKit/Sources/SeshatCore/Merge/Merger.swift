@@ -162,7 +162,22 @@ public enum Merger {
         while let row = try cursor.next() {
             covered.insert(countingDay(kind: kind, start: row[0], end: row[1]))
         }
-        return { device, start, end in gap.contains(device) && covered.contains(countingDay(kind: kind, start: start, end: end)) }
+        // Each empty day goes to one gap-filling source, the highest with data that day, so two
+        // of them don't mix either.
+        let sourceOf = try Devices.sourceOf(db)
+        var owner: [Int64: Int64] = [:]
+        for device in devices where gap.contains(device) {
+            let source = sourceOf[device] ?? device
+            for row in try Row.fetchAll(db, sql: "SELECT start, end FROM records WHERE measure_id = ? AND device_id = ?\(w)", arguments: [from, device]) {
+                let d = countingDay(kind: kind, start: row[0], end: row[1])
+                if !covered.contains(d), owner[d] == nil { owner[d] = source }
+            }
+        }
+        return { device, start, end in
+            guard gap.contains(device) else { return false }
+            let d = countingDay(kind: kind, start: start, end: end)
+            return covered.contains(d) || owner[d] != (sourceOf[device] ?? device)
+        }
     }
 
     /// The merge works in quarter hours, as Apple Health does: each 15-minute slot of the clock goes to

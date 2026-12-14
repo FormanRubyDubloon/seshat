@@ -9,8 +9,8 @@ struct SourceReviewView: View {
     var rows: [SourceReview.Row]
     @State private var uses: [String: KeptApart.Use] = [:]
     @State private var names: [String: String] = [:]
-    /// The source kept, for each metric where two sources measure the same thing.
-    @State private var keep: [Int64: Int64] = [:]
+    /// The source kept, for each metric and the source above that others compete with ("metric-rival").
+    @State private var keep: [String: Int64] = [:]
     @State private var error: String?
 
     private var metrics: [(id: Int64, name: String, group: String, rows: [SourceReview.Row])] {
@@ -84,9 +84,7 @@ struct SourceReviewView: View {
             uses[r.id] = r.suggested
             names[r.id] = r.suggestedName ?? KeptApart.defaultName(r.metric, source: r.source)
         }
-        for m in metrics {
-            if let rival = m.rows.first(where: { $0.rivalID != nil })?.rivalID { keep[m.id] = rival }
-        }
+        for r in rows { if let rival = r.rivalID { keep["\(r.metricID)-\(rival)"] = rival } }
     }
 
     @ViewBuilder
@@ -96,11 +94,12 @@ struct SourceReviewView: View {
                 Text(m.name).font(Theme.body.weight(.semibold))
                 Text(m.group).font(Theme.caption).foregroundStyle(Theme.textSecondary)
             }
-            let rivals = m.rows.filter { $0.rivalID != nil }
-            if let first = rivals.first, let rivalID = first.rivalID {
+            ForEach(rivalGroups(m), id: \.rivalID) { group in
+                let rivals = group.rows, first = group.rows[0], rivalID = group.rivalID
+                let key = "\(m.id)-\(rivalID)"
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("Keep one source:").font(Theme.body)
-                    Picker("", selection: Binding(get: { keep[m.id] ?? rivalID }, set: { keep[m.id] = $0 })) {
+                    Picker("", selection: Binding(get: { keep[key] ?? rivalID }, set: { keep[key] = $0 })) {
                         Text(first.rival ?? "Main source").tag(rivalID)
                         ForEach(rivals) { r in Text(r.source).tag(r.sourceID) }
                     }
@@ -117,6 +116,15 @@ struct SourceReviewView: View {
             ForEach(m.rows.filter { $0.rivalID == nil }) { r in row(r) }
         }
         .tile()
+    }
+
+    private func rivalGroups(_ m: Metric) -> [(rivalID: Int64, rows: [SourceReview.Row])] {
+        var out: [(rivalID: Int64, rows: [SourceReview.Row])] = []
+        for r in m.rows {
+            guard let rival = r.rivalID else { continue }
+            if let i = out.firstIndex(where: { $0.rivalID == rival }) { out[i].rows.append(r) } else { out.append((rival, [r])) }
+        }
+        return out
     }
 
     private func row(_ r: SourceReview.Row) -> some View {
@@ -166,9 +174,9 @@ struct SourceReviewView: View {
             choices.append((r, use, use == .separate ? (name?.isEmpty == false ? name : nil) : nil))
         }
         for m in metrics {
-            let rivals = m.rows.filter { $0.rivalID != nil }
-            guard let first = rivals.first, let rivalID = first.rivalID else { continue }
-            let kept = keep[m.id] ?? rivalID
+          for group in rivalGroups(m) {
+            let rivals = group.rows, first = group.rows[0], rivalID = group.rivalID
+            let kept = keep["\(m.id)-\(rivalID)"] ?? rivalID
             for r in rivals { choices.append((r, r.sourceID == kept ? .merged : .fillsGaps, nil)) }
             if kept != rivalID {
                 // The main source gives way.
@@ -178,6 +186,7 @@ struct SourceReviewView: View {
                 main.current = .merged
                 choices.append((main, .fillsGaps, nil))
             }
+          }
         }
         do {
             let touched = try SourceReview.apply(choices, in: db)

@@ -90,18 +90,25 @@ public enum SourceReview {
                 try KeptApart.rename(measureID: c.row.metricID, sourceID: c.row.sourceID, to: name, in: database)
             }
         }
-        try markAllConfirmed(in: database)
+        try markAllConfirmed(shown: choices.map(\.row), in: database)
         return touched
     }
 
-    /// Counts every metric and source there is now as confirmed.
-    public static func markAllConfirmed(in database: AppDatabase) throws {
+    /// Counts as confirmed the rows just shown, and every other metric and source with a month or
+    /// more of data. A source newer than that is checked again as its data grows, since the check
+    /// needs 30 shared days to tell two sources of the same measure apart.
+    public static func markAllConfirmed(shown: [Row] = [], in database: AppDatabase) throws {
         try database.pool.write { db in
             guard try exists(db) else { return }
+            for r in shown {
+                try db.execute(sql: "INSERT OR IGNORE INTO source_reviews (measure_id, source_id) VALUES (?, ?)", arguments: [r.metricID, r.sourceID])
+            }
             try db.execute(sql: """
                 INSERT OR IGNORE INTO source_reviews (measure_id, source_id)
-                SELECT DISTINCT md.measure_id, d.source_id FROM measure_devices md JOIN devices d ON d.id = md.device_id
+                SELECT md.measure_id, d.source_id FROM measure_devices md JOIN devices d ON d.id = md.device_id
                 JOIN measures m ON m.id = md.measure_id WHERE m.parent_id IS NULL AND d.source_id IS NOT NULL
+                GROUP BY md.measure_id, d.source_id
+                HAVING max(md.last) - min(md.first) >= 30 * 86400
                 """)
         }
     }
@@ -160,8 +167,11 @@ public enum SourceReview {
         let apart = Set(try Row_.fetchAll(db, sql: "SELECT measure_id, source_id FROM kept_apart").map { "\($0[0] as Int64)-\($0[1] as Int64)" })
         let leftOut = try KeptApart.hasLeftOut(db)
             ? Set(try Row_.fetchAll(db, sql: "SELECT measure_id, source_id FROM left_out").map { "\($0[0] as Int64)-\($0[1] as Int64)" }) : []
+        let gapFill = try KeptApart.hasGapFill(db)
+            ? Set(try Row_.fetchAll(db, sql: "SELECT measure_id, source_id FROM gap_fill").map { "\($0[0] as Int64)-\($0[1] as Int64)" }) : []
         func current(_ m: Int64, _ s: Int64) -> KeptApart.Use {
-            apart.contains("\(m)-\(s)") ? .separate : leftOut.contains("\(m)-\(s)") ? .leftOut : .merged
+            let key = "\(m)-\(s)"
+            return apart.contains(key) ? .separate : leftOut.contains(key) ? .leftOut : gapFill.contains(key) ? .fillsGaps : .merged
         }
 
         // Workouts, and each source's own sleep, as time spans.
@@ -192,14 +202,21 @@ public enum SourceReview {
             let mainStaged = mainProfile.map { p in ["AsleepCore", "AsleepDeep", "AsleepREM"].contains { p.values[$0] != nil } } ?? false
             let metricLower = meta.name.prefix(1).lowercased() + meta.name.dropFirst()
 
+            var dayCache: [Int64: Set<Int64>] = [:]
+            func days(_ source: Int64) throws -> Set<Int64> {
+                if let d = dayCache[source] { return d }
+                let d = try daysOf(measureID: m, source: source, kind: mergeKind, db)
+                dayCache[source] = d
+                return d
+            }
             for s in ranked where s != main {
                 guard let p = profiles[m]?[s] else { continue }
                 let source = names[s] ?? ""
                 func row(_ use: KeptApart.Use, _ finding: Finding, _ reason: String, name: String? = nil,
-                         rival: Bool = false, choice: Bool = false) -> Row {
+                         rival: Int64? = nil, choice: Bool = false) -> Row {
                     Row(metricID: m, metric: meta.name, group: meta.group, sourceID: s, source: source, current: current(m, s),
                         suggested: use, suggestedName: name.map { "\($0) (\(source))" }, finding: finding, reason: reason,
-                        rivalID: rival ? main : nil, rival: rival ? names[main] : nil, needsChoice: choice)
+                        rivalID: rival, rival: rival.flatMap { names[$0] }, needsChoice: choice)
                 }
                 let mainName = names[main] ?? "the main source"
 
@@ -268,28 +285,32 @@ public enum SourceReview {
                         choice: true))
                     continue
                 }
-                // 8. The same measure. Comparable coverage: choose the main one.
-                // 8. The same measure. Where both record the same days, they compete: keep one, and
-                // let the other fill only the days the kept one has nothing, so no day mixes them.
-                guard mainProfile != nil else { continue }
-                let mainDays = try daysOf(measureID: m, source: main, kind: mergeKind, db)
-                let myDays = Set(try Row_.fetchAll(db, sql: """
-                    SELECT r.start, r.end FROM records r JOIN devices d ON d.id = r.device_id WHERE r.measure_id = ? AND d.source_id = ?
-                    """, arguments: [m, s]).map { Merger.countingDay(kind: mergeKind, start: $0[0], end: $0[1]) })
-                let both = myDays.intersection(mainDays).count
-                let onlyMine = myDays.count - both
-                if both >= 30 {
-                    var note = ""
+                // 8. The same measure. Where it records the same days as a source above it (the main
+                // one, or another app's weigh-ins), they compete: keep one, and let the other fill
+                // only the days the kept one has nothing, so no day mixes them.
+                let myDays = try daysOf(measureID: m, source: s, kind: mergeKind, db)
+                var rivalSource: Int64?
+                var rivalDays: Set<Int64> = []
+                for higher in ranked.prefix(while: { $0 != s }) where current(m, higher) != .leftOut && current(m, higher) != .separate {
+                    let d = try days(higher)
+                    if myDays.intersection(d).count >= 30 { rivalSource = higher; rivalDays = d; break }
+                }
+                if let rivalSource {
+                    let rivalName = names[rivalSource] ?? mainName
+                    let both = myDays.intersection(rivalDays).count
+                    let onlyMine = myDays.count - both
+                    let rivalStaged = profiles[m]?[rivalSource].map { p in ["AsleepCore", "AsleepDeep", "AsleepREM"].contains { p.values[$0] != nil } } ?? mainStaged
+                                        var note = ""
                     if isSleep {
                         let staged = ["AsleepCore", "AsleepDeep", "AsleepREM"].contains { p.values[$0] != nil }
-                        if mainStaged && !staged { note = " \(mainName) gives sleep stages; \(source) doesn't." }
+                        if rivalStaged && !staged { note = " \(rivalName) gives sleep stages; \(source) doesn't." }
                         if let e = p.extras.first { note += " \(source)'s records also carry \(e.name)." }
                     }
-                    let first = myDays.subtracting(mainDays).min().map { Date(timeIntervalSince1970: TimeInterval($0)).formatted(.dateTime.month(.wide).year()) }
+                    let first = myDays.subtracting(rivalDays).min().map { Date(timeIntervalSince1970: TimeInterval($0)).formatted(.dateTime.month(.wide).year()) }
                     let gaps = onlyMine > 0 ? " On \(onlyMine) days only \(source) has it\(first.map { ", back to \($0)" } ?? ""): the one not kept fills those days only." : ""
                     out.append(row(.fillsGaps, .sameMeasure,
-                        "Measures the same thing as \(mainName), and both record it on \(both) days.\(note)\(gaps)",
-                        rival: true, choice: true))
+                        "Measures the same thing as \(rivalName), and both record it on \(both) days.\(note)\(gaps)",
+                        rival: rivalSource, choice: true))
                 }
                 // Otherwise it fills the main source's empty days: merged, nothing to ask.
             }
