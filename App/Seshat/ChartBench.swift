@@ -355,6 +355,23 @@ enum DashboardShots {
                     try? rep.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name + ".png"))
                 }
             }
+            // The sources tile of resting heart rate, with WHOOP kept apart, and of WHOOP's own steps,
+            // once a re-merge after the upgrade has given those their figures.
+            for _ in 0..<240 where model.remerging { try? await Task.sleep(for: .seconds(0.5)) }
+            model.loadMeasures()
+            for (name, identifier) in [("sources-resting-hr", "HKQuantityTypeIdentifierRestingHeartRate"),
+                                       ("sources-steps-whoop", "HKQuantityTypeIdentifierStepCount@"),
+                                       ("sources-steps", "HKQuantityTypeIdentifierStepCount")] {
+                guard let db = model.database,
+                      let m = model.measures.first(where: { identifier.hasSuffix("@") ? $0.identifier.hasPrefix(identifier) : $0.identifier == identifier }) else { continue }
+                guard let chart = ChartModel(measure: m, database: db) else { continue }
+                let r = ImageRenderer(content: SourcesTile(chart: chart, openPriorities: {}).environment(model)
+                    .frame(width: 760).padding(16).background(Theme.background))
+                r.scale = 2
+                if let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                    try? rep.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name + ".png"))
+                }
+            }
             NSApp.terminate(nil)
         }
     }

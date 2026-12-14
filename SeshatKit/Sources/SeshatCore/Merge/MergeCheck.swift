@@ -65,7 +65,7 @@ public struct CheckMetric: Sendable, Identifiable, Hashable {
         try database.pool.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT id, identifier, name, group_name, coalesce(unit, '') AS unit FROM measures
-                WHERE kind != 'correlation' AND id IN (SELECT DISTINCT measure_id FROM merged)
+                WHERE kind != 'correlation' AND parent_id IS NULL AND id IN (SELECT DISTINCT measure_id FROM merged)
                 ORDER BY name
                 """).map { CheckMetric(id: $0["id"], identifier: $0["identifier"], name: $0["name"], group: $0["group_name"], unit: $0["unit"]) }
         }
@@ -83,6 +83,9 @@ public struct DayRecord: Sendable, Identifiable, Hashable {
     public var end: Date
     public var value: Double
     public var counted: Double
+    /// From a source kept apart from this metric: left out of its merge, but counted in the
+    /// check, as Apple Health counts every source.
+    public var isSeparate: Bool = false
 }
 
 /// The merged figure for a day, plus the days entered for checking.
@@ -156,15 +159,53 @@ public enum MergeCheck {
         try days(identifier: measure.rawValue, in: database)
     }
 
+    /// The days entered, each with this app's figure. Where sources are kept apart from the metric,
+    /// the figure is the one with them merged back in, as Apple Health merges every source.
     public static func days(identifier: String, in database: AppDatabase) throws -> [CheckDay] {
-        try database.pool.read { db in
+        // A write, because merging every source in for a day is done in a savepoint that is rolled back.
+        try database.pool.write { db in
             guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [identifier]) else { return [] }
+            let separate = try !separateSources(measureID: measureID, db).isEmpty
             return try Row.fetchAll(db, sql: "SELECT day, apple_value FROM checks WHERE measure_id = ? ORDER BY day", arguments: [measureID]).map { row in
                 let day: String = row[0]
-                let value = try Merger.dayStart(key: day).flatMap { try Self.value(identifier: identifier, dayStart: $0, db) }
+                let value = try Merger.dayStart(key: day).flatMap {
+                    separate ? try valueWithEverySource(measureID: measureID, identifier: identifier, dayStart: $0, db)
+                             : try Self.value(identifier: identifier, dayStart: $0, db)
+                }
                 return CheckDay(day: day, appValue: value, appleValue: row[1])
             }
         }
+    }
+
+    /// The names of the sources kept apart from a metric, for saying what the check counts.
+    public static func separateSourceNames(identifier: String, in database: AppDatabase) throws -> [String] {
+        try database.pool.read { db in
+            guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [identifier]) else { return [] }
+            return try separateSources(measureID: measureID, db)
+        }
+    }
+
+    static func separateSources(measureID: Int64, _ db: Database) throws -> [String] {
+        guard try db.tableExists("kept_apart") else { return [] }
+        return try String.fetchAll(db, sql: """
+            SELECT s.name FROM kept_apart k JOIN sources s ON s.id = k.source_id WHERE k.measure_id = ? ORDER BY s.position
+            """, arguments: [measureID])
+    }
+
+    /// The day's figure with every source merged, those kept apart included: merged again for the
+    /// days around it only, inside a savepoint that is then rolled back, so nothing is kept.
+    static func valueWithEverySource(measureID: Int64, identifier: String, dayStart: Int64, _ db: Database) throws -> Double? {
+        // `value` reads pieces from ten days before; sleep reaches back to the evening before.
+        let low = dayStart - 864000 - 86400, high = Merger.dayEnd(dayStart) + 86400
+        var out: Double?
+        try db.inSavepoint {
+            try db.execute(sql: "DELETE FROM merged WHERE measure_id = ? AND start <= ? AND end >= ?", arguments: [measureID, high, low])
+            try Merger.merge(measureID: measureID, identifier: identifier, order: try SourceOrder.flatOrder(db), clear: false,
+                             window: low...high, everySource: true, db)
+            out = try value(identifier: identifier, dayStart: dayStart, db)
+            return .rollback
+        }
+        return out
     }
 
     public static func setDay(_ measure: MergedMeasure, day: String, appleValue: Double, in database: AppDatabase) throws {
@@ -199,10 +240,14 @@ public enum MergeCheck {
         let kind = MergeKind.of(identifier)
         return try database.pool.read { db in
             guard let measureID = try Int64.fetchOne(db, sql: "SELECT id FROM measures WHERE identifier = ?", arguments: [identifier]) else { return [] }
+            // A kept-apart metric's merge points at the same records: only this metric's own merge counts.
+            let apart = try db.tableExists("kept_apart")
+                ? "EXISTS (SELECT 1 FROM kept_apart k WHERE k.measure_id = r.measure_id AND k.source_id = d.source_id)" : "0"
             let rows = try Row.fetchAll(db, sql: """
                 SELECT r.id, s.name, d.name AS device, s.position AS position, d.position AS inner, r.start, r.end, r.value,
-                       (SELECT sum(m.value) FROM merged m WHERE m.record_id = r.id) AS counted,
-                       (SELECT count(*) FROM merged m WHERE m.record_id = r.id) AS kept
+                       (SELECT sum(m.value) FROM merged m WHERE m.record_id = r.id AND m.measure_id = r.measure_id) AS counted,
+                       (SELECT count(*) FROM merged m WHERE m.record_id = r.id AND m.measure_id = r.measure_id) AS kept,
+                       \(apart) AS apart
                 FROM records r
                 JOIN devices d ON d.id = r.device_id
                 JOIN sources s ON s.id = d.source_id
@@ -236,7 +281,7 @@ public enum MergeCheck {
                                  position: row["position"],
                                  start: Date(timeIntervalSince1970: TimeInterval(row["start"] as Int64)),
                                  end: Date(timeIntervalSince1970: TimeInterval(row["end"] as Int64)),
-                                 value: value, counted: counted)
+                                 value: value, counted: counted, isSeparate: row["apart"])
             } + feed
         }
     }

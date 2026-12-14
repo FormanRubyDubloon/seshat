@@ -282,8 +282,12 @@ struct StatTile: View {
 
 /// Each source, what it gives, its dates, its order and whether it's on the chart.
 struct SourcesTile: View {
+    @Environment(AppModel.self) private var model
     var chart: ChartModel
     var openPriorities: () -> Void
+
+    private var m: MeasureListItem { chart.measure }
+    private var parent: MeasureListItem? { m.parentID.flatMap { id in model.measures.first { $0.id == id } } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -293,9 +297,11 @@ struct SourcesTile: View {
                 Button("Device Groups") {}.buttonStyle(.link).disabled(true).help("Device groups come later")
                 Button("Priorities", action: openPriorities).buttonStyle(.link)
             }
+            if m.isKeptApart, let parent { apartNote(parent) }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
                 GridRow {
                     Text("Source"); Text("Provides"); Text("Dates"); Text("Order"); Text("Shown")
+                    if !m.isKeptApart { Text("Separate") }
                 }
                 .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.textSecondary)
                 Divider().gridCellUnsizedAxes(.horizontal)
@@ -307,8 +313,18 @@ struct SourcesTile: View {
                         }
                         Text(provides(s))
                         Text(Format.years(s.first, s.last, exportDate: nil))
-                        Text(s.used ? "\(s.position + 1)" : "–").monospacedDigit()
-                        Text(shown(s))
+                        Text(s.used && !chart.apart.contains(s.sourceID) ? "\(s.position + 1)" : "–").monospacedDigit()
+                        if chart.apart.contains(s.sourceID), let own = ownMetric(s.sourceID) {
+                            Button("Own metric") { model.open(own) }.buttonStyle(TextLinkStyle())
+                        } else {
+                            Text(shown(s))
+                        }
+                        if !m.isKeptApart {
+                            Toggle("", isOn: Binding(get: { chart.apart.contains(s.sourceID) }, set: { setApart(s.sourceID, $0) }))
+                                .toggleStyle(.checkbox).labelsHidden()
+                                .disabled(model.remerging)
+                                .help("Leave \(s.name) out of this metric's merge and show it as a metric of its own")
+                        }
                     }
                     .font(Theme.body)
                     ForEach(Array((chart.devicesOf[s.sourceID] ?? []).enumerated()), id: \.element.id) { i, d in
@@ -318,14 +334,57 @@ struct SourcesTile: View {
                             Text("")
                             Text(s.used ? "\(s.position + 1).\(i + 1)" : "–").monospacedDigit().foregroundStyle(Theme.textSecondary)
                             Text(chart.chosenSources.map { $0.contains(-d.id) ? "Yes" : "No" } ?? "–").foregroundStyle(Theme.textSecondary)
+                            if !m.isKeptApart { Text("") }
                         }
                         .font(Theme.caption)
                     }
                 }
             }
             Text(footnote).font(Theme.caption).foregroundStyle(Theme.textSecondary).padding(.top, 2)
+            if let join = joinNote { Text(join).font(Theme.caption).foregroundStyle(Theme.textSecondary) }
         }
         .tile()
+    }
+
+    private func apartNote(_ parent: MeasureListItem) -> some View {
+        HStack(spacing: 6) {
+            Text("Kept apart from").foregroundStyle(Theme.textSecondary)
+            Button(parent.name) { model.open(parent) }.buttonStyle(TextLinkStyle())
+            Text("·").foregroundStyle(Theme.textSecondary)
+            Button("Merge Back") {
+                guard let source = m.apartSource else { return }
+                setApart(source, false, on: parent.id)
+                model.open(parent)
+            }
+            .buttonStyle(TextLinkStyle()).disabled(model.remerging)
+        }
+        .font(Theme.caption)
+    }
+
+    private func ownMetric(_ source: Int64) -> MeasureListItem? {
+        model.measures.first { $0.parentID == m.id && $0.apartSource == source }
+    }
+
+    private func setApart(_ source: Int64, _ on: Bool, on measureID: Int64? = nil) {
+        guard let db = model.database,
+              let touched = try? KeptApart.set(measureID: measureID ?? m.id, sourceID: source, apart: on, in: db) else { return }
+        model.loadMeasures()
+        chart.reloadSources()
+        model.remerge(measures: touched)
+    }
+
+    /// After the join a running total's hours are Apple Health's, which merge every source.
+    private var joinNote: String? {
+        guard let join = chart.joinDate else { return nil }
+        let midnight = Calendar.current.startOfDay(for: join) == join
+        let day = midnight ? join.formatted(.dateTime.day().month(.abbreviated).year())
+                           : join.formatted(.dateTime.day().month(.abbreviated).year().hour().minute())
+        if m.isKeptApart {
+            return "Stops at the start of \(day). From then on the Totals feed gives Apple Health's total for every source together, which can't be split."
+        }
+        guard !chart.apart.isEmpty else { return nil }
+        let names = chart.sources.filter { chart.apart.contains($0.sourceID) }.map(\.name).joined(separator: ", ")
+        return "From \(day), each hour is Apple Health's own total, which counts \(names) too: the Totals feed can't be split by source."
     }
 
     private func provides(_ s: PriorityRow) -> String {

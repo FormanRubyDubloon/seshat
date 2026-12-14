@@ -16,12 +16,22 @@ public struct MeasureListItem: Sendable, Identifiable, Hashable {
     public var unit: String
     public var recordCount: Int
     public var sourceCount: Int
+    /// For a source kept apart from a metric (`KeptApart`): that metric, and the source.
+    public var parentID: Int64? = nil
+    public var apartSource: Int64? = nil
 
-    /// The metric, when it can be checked against Apple Health.
-    public var merged: MergedMeasure? { MergedMeasure(rawValue: identifier) }
+    /// The Health type it holds: the identifier, without a kept-apart metric's "@" and source.
+    public var type: String { KeptApart.base(identifier) }
+    public var isKeptApart: Bool { parentID != nil }
+    /// Whose records it reads: its own, or a kept-apart metric's parent's.
+    public var recordsID: Int64 { parentID ?? id }
+
+    /// The metric, when it can be checked against Apple Health. A kept-apart metric can't be: Apple
+    /// Health's figure merges every source.
+    public var merged: MergedMeasure? { isKeptApart ? nil : MergedMeasure(rawValue: identifier) }
     /// How its sources are merged.
-    public var mergeKind: MergeKind { MergeKind.of(identifier) }
-    public var isSleep: Bool { identifier == Summaries.sleepIdentifier }
+    public var mergeKind: MergeKind { MergeKind.of(type) }
+    public var isSleep: Bool { type == Summaries.sleepIdentifier }
 
     /// "merged" when more than one source recorded it, or nothing. Every metric is merged.
     public var mergeStatus: String? {
@@ -34,7 +44,7 @@ public struct MeasureListItem: Sendable, Identifiable, Hashable {
         if kind == .category { return "times" }
         switch unit {
         case "count/min": return "bpm"
-        case "count": return identifier.contains("StepCount") ? "steps" : identifier.contains("FlightsClimbed") ? "flights" : ""
+        case "count": return type.contains("StepCount") ? "steps" : type.contains("FlightsClimbed") ? "flights" : ""
         case "kcal/hr·kg": return "MET"
         case "dBASPL": return "dB"
         default: return unit
@@ -49,7 +59,7 @@ public struct MeasureListItem: Sendable, Identifiable, Hashable {
     /// reading marked for readings taken now and then (weight, blood pressure).
     public var chartForm: ChartForm {
         if adds { return .columns }
-        return Self.occasional.contains(identifier) ? .dots : .line
+        return Self.occasional.contains(type) ? .dots : .line
     }
 
     /// Readings taken a few times a day at most, where each one matters.
@@ -61,7 +71,7 @@ public struct MeasureListItem: Sendable, Identifiable, Hashable {
 
     /// A one-line description for the measure screen.
     public var summaryLine: String {
-        if let d = Self.descriptions[identifier] { return d }
+        if let d = Self.descriptions[type] { return d }
         switch kind {
         case .reading: return "Readings in \(displayUnit.isEmpty ? unit : displayUnit). Days show the average."
         case .total: return "A running total\(displayUnit.isEmpty ? "" : " in \(displayUnit)"), added up per day."
@@ -91,14 +101,15 @@ public struct MeasureListItem: Sendable, Identifiable, Hashable {
     public static func all(in database: AppDatabase) throws -> [MeasureListItem] {
         try database.pool.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT m.id, m.identifier, m.name, m.group_name, m.kind, m.unit, sum(ms.record_count) AS n, count(DISTINCT d.source_id) AS sources
+                SELECT m.id, m.identifier, m.name, m.group_name, m.kind, m.unit, m.parent_id, m.apart_source,
+                       sum(ms.record_count) AS n, count(DISTINCT d.source_id) AS sources
                 FROM measures m JOIN measure_devices ms ON ms.measure_id = m.id JOIN devices d ON d.id = ms.device_id
                 WHERE m.kind != 'correlation'
                 GROUP BY m.id ORDER BY n DESC
                 """).map { r in
                 MeasureListItem(id: r["id"], identifier: r["identifier"], name: r["name"], group: r["group_name"],
                                 kind: MeasureKind(rawValue: r["kind"]) ?? .reading, unit: r["unit"] ?? "",
-                                recordCount: r["n"], sourceCount: r["sources"])
+                                recordCount: r["n"], sourceCount: r["sources"], parentID: r["parent_id"], apartSource: r["apart_source"])
             }
         }
     }
@@ -202,7 +213,7 @@ public enum ChartData {
             WHERE r.measure_id = ? AND r.start >= ? AND r.start < ? AND typeof(r.value) IN ('real', 'integer')
               AND \(sourceID < 0 ? "d.id = ?" : "d.source_id = ?")
             ORDER BY r.start
-            """, arguments: [m.id, a - 3600, b + 3600, abs(sourceID)]).map { point($0[0], $0[1], $0[2], $0[3]) }
+            """, arguments: [m.recordsID, a - 3600, b + 3600, abs(sourceID)]).map { point($0[0], $0[1], $0[2], $0[3]) }
     }
 }
 
@@ -270,7 +281,7 @@ public struct MeasureStats: Sendable {
                 SELECT start, value FROM records WHERE measure_id = ? AND device_id IN (SELECT id FROM devices WHERE source_id = ?)
                   AND typeof(value) IN ('real','integer')
                 ORDER BY start DESC LIMIT 1
-                """, arguments: [m.id, top["top_source"] as Int64]) {
+                """, arguments: [m.recordsID, top["top_source"] as Int64]) {
             s.latest = (r["value"], Date(timeIntervalSince1970: TimeInterval(r["start"] as Int64)), top["top_source"])
         }
         return s
