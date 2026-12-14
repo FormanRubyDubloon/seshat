@@ -254,6 +254,7 @@ struct MergeCheckView: View {
     @State private var selected: String?
     @State private var records: [DayRecord] = []
     @State private var adding: String?          // day being added, "" for a free choice
+    @State private var separate: [String] = []  // sources kept apart from the metric
 
     private var metric: CheckMetric? { metrics.first { $0.identifier == model.checkMetric } }
 
@@ -273,6 +274,10 @@ struct MergeCheckView: View {
                     let matching = days.filter { $0.isMatch(metric.kind) }.count
                     Text("\(metric.kind.title): compares \(metric.figure), and matches \(metric.kind == .daily ? "within 1 \(metric.displayUnit.isEmpty ? "unit" : metric.displayUnit)" : "within 1%").")
                         .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    if !separate.isEmpty {
+                        Text("\(separate.joined(separator: ", ")) \(separate.count == 1 ? "is" : "are") kept separate from this metric, but counted here, because Apple Health merges every source.")
+                            .font(Theme.caption).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     Grid(horizontalSpacing: Theme.tileGap) {
                         GridRow {
                             FigureTile(label: "Days checked", value: "\(days.count)")
@@ -399,10 +404,12 @@ struct MergeCheckView: View {
         guard let db = model.database else { return }
         let id = model.checkMetric
         let result = await Task.detached {
-            ((try? MergeCheck.days(identifier: id, in: db)) ?? [], (try? MergeCheck.suggestedDays(identifier: id, in: db)) ?? [])
+            ((try? MergeCheck.days(identifier: id, in: db)) ?? [], (try? MergeCheck.suggestedDays(identifier: id, in: db)) ?? [],
+             (try? MergeCheck.separateSourceNames(identifier: id, in: db)) ?? [])
         }.value
         days = result.0
         suggested = result.1
+        separate = result.2
         if let s = selected, !days.contains(where: { $0.day == s }) { selected = nil }
     }
 
@@ -510,6 +517,7 @@ struct AddDaySheet: View {
 }
 
 /// Every source's records for a day, each labelled with its device, and which ones the merge used.
+/// A source kept apart from the metric is marked so: its records are in the check's figure, not the merge.
 struct DayRecordsView: View {
     var day: String
     var metric: CheckMetric
@@ -537,7 +545,7 @@ struct DayRecordsView: View {
                                     .lineLimit(1)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Text(Format.value(r.value, metric)).frame(width: 90, alignment: .trailing)
-                                Text(r.counted == 0 ? "not used" : adds && r.counted < r.value - 0.5 ? "\(Format.value(r.counted, metric)) used" : "used")
+                                Text(r.isSeparate ? "kept separate" : r.counted == 0 ? "not used" : adds && r.counted < r.value - 0.5 ? "\(Format.value(r.counted, metric)) used" : "used")
                                     .foregroundStyle(r.counted == 0 ? Theme.textSecondary : Theme.text)
                                     .frame(width: 120, alignment: .trailing)
                             }
@@ -548,12 +556,16 @@ struct DayRecordsView: View {
                     .padding(.top, 4)
                 } label: {
                     HStack {
-                        Text("\((rows.first?.position ?? 0) + 1). \(source.isEmpty ? "Unnamed source" : source)")
+                        let isSeparate = rows.contains(where: \.isSeparate)
+                        Text(isSeparate ? (source.isEmpty ? "Unnamed source" : source) : "\((rows.first?.position ?? 0) + 1). \(source.isEmpty ? "Unnamed source" : source)")
                         let devices = Set(rows.map(\.device)).count
                         if devices > 1 { CountBadge(text: "\(devices) devices") }
                         Spacer()
                         Text("\(rows.count) records").foregroundStyle(Theme.textSecondary)
-                        if adds {
+                        if isSeparate {
+                            Text(adds ? "\(Format.value(raw, metric)) recorded, kept separate" : "kept separate")
+                                .monospacedDigit().foregroundStyle(Theme.textSecondary).frame(width: 230, alignment: .trailing)
+                        } else if adds {
                             Text("\(Format.value(raw, metric)) recorded, \(Format.value(counted, metric)) used")
                                 .monospacedDigit().frame(width: 230, alignment: .trailing)
                         } else {

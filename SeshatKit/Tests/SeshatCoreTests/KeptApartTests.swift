@@ -154,3 +154,54 @@ import Testing
     try KeptApart.rename(measureID: row.metricID, sourceID: whoop.sourceID, to: "", in: database)
     #expect(try name() == "Resting heart rate (WHOOP)")
 }
+
+/// The check against Apple Health counts a kept-apart source, as Apple Health does, without changing
+/// the merge; the day's records mark that source's records as kept separate, not used.
+@Test func theCheckCountsKeptApartSources() throws {
+    let database = try AppDatabase(url: FileManager.default.temporaryDirectory.appendingPathComponent("seshat-apart-check-\(UUID().uuidString).sqlite"))
+    let id = "HKQuantityTypeIdentifierStepCount"
+    let day = Merger.dayStart(key: "2026-12-05")!
+    try database.pool.write { db in
+        try db.execute(sql: "INSERT INTO measures (identifier, name, group_name, kind, unit) VALUES (?, 'Steps', 'Activity', 'total', 'count')", arguments: [id])
+        try db.execute(sql: "INSERT INTO imports (id, kind, file_path, file_size, started_at, status) VALUES (1, 'export', '', 0, 0, 'finished')")
+        // The watch in the morning; WHOOP in the afternoon, when the watch was off.
+        for (device, start, value) in [("Watch", day + 9 * 3600, 1000.0), ("WHOOP", day + 15 * 3600, 400.0)] {
+            try db.execute(sql: "INSERT OR IGNORE INTO devices (name, kind) VALUES (?, 'app')", arguments: [device])
+            try db.execute(sql: """
+                INSERT INTO records (measure_id, device_id, start, end, value, import_id)
+                VALUES ((SELECT id FROM measures WHERE identifier = ?), (SELECT id FROM devices WHERE name = ?), ?, ?, ?, 1)
+                """, arguments: [id, device, start, start + 600, value])
+        }
+        try Devices.refresh(db)
+        for (device, kind) in [("Watch", "watch"), ("WHOOP", "app")] {
+            try db.execute(sql: "UPDATE devices SET kind = ? WHERE name = ?", arguments: [kind, device])
+        }
+        try SourceOrder.build(db)
+        try Merger.mergeAll(db)
+    }
+    func mergedRows() throws -> Int {
+        try database.pool.read { db in try Int.fetchOne(db, sql: "SELECT count(*) FROM merged") ?? 0 }
+    }
+    let before = try mergedRows()
+    // The merge itself leaves WHOOP out.
+    #expect(try database.pool.read { db in try MergeCheck.value(identifier: id, dayStart: day, db) } == 1000)
+
+    try MergeCheck.setDay(identifier: id, day: "2026-12-05", appleValue: 1400, in: database)
+    let days = try MergeCheck.days(identifier: id, in: database)
+    #expect(days.count == 1)
+    #expect(days.first?.appValue == 1400)
+    #expect(days.first?.isMatch(.total) == true)
+    #expect(try MergeCheck.separateSourceNames(identifier: id, in: database) == ["WHOOP"])
+    // Nothing kept from the check's merge.
+    #expect(try mergedRows() == before)
+    #expect(try database.pool.read { db in try MergeCheck.value(identifier: id, dayStart: day, db) } == 1000)
+
+    // By source: the watch used, WHOOP kept separate and not counted.
+    let records = try MergeCheck.records(identifier: id, day: "2026-12-05", in: database)
+    let watch = try #require(records.first { $0.source == "Watch" })
+    let whoop = try #require(records.first { $0.source == "WHOOP" })
+    #expect(!watch.isSeparate && watch.counted == 1000)
+    #expect(whoop.isSeparate && whoop.counted == 0)
+    // The kept-apart metric isn't offered for checking.
+    #expect(try CheckMetric.all(in: database).map(\.identifier) == [id])
+}
