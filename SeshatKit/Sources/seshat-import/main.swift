@@ -56,6 +56,28 @@ if input == "merge" {
     }
     exit(0)
 }
+// `seshat-import use <source name> <merged|separate|leftOut> <metric identifier>... [--db path]`:
+// sets how a source takes part in each metric, as Settings › Separate Sources does, then re-merges them.
+if input == "use" {
+    let rest = args.dropFirst().filter { !$0.hasPrefix("--") && $0 != dbURL.path }
+    guard rest.count >= 3, let use = KeptApart.Use(rawValue: rest[rest.startIndex + 1]) else {
+        print("usage: seshat-import use <source name> <merged|separate|leftOut> <metric identifier>... [--db path]"); exit(2)
+    }
+    let sourceName = rest[rest.startIndex]
+    guard let source = try SourceOrder.order(in: database).first(where: { $0.name == sourceName }) else { print("No source \(sourceName)"); exit(1) }
+    var touched: Set<Int64> = []
+    for identifier in rest.dropFirst(2) {
+        guard let id = try database.pool.read({ try Int64.fetchOne($0, sql: "SELECT id FROM measures WHERE identifier = ? AND parent_id IS NULL", arguments: [identifier]) }) else {
+            print("No metric \(identifier)"); exit(1)
+        }
+        touched.formUnion(try KeptApart.setUse(use, measureID: id, sourceID: source.sourceID, in: database))
+        print("\(sourceName) \(use.rawValue) in \(identifier)")
+    }
+    let t = Date()
+    try Remerger.run(database, only: touched)
+    print("Re-merged \(touched.count) metrics in \(String(format: "%.1f", Date().timeIntervalSince(t))) s")
+    exit(0)
+}
 // `seshat-import sources [--db path]`: each source's kind, what is kept apart or left out, and what
 // each source gives per metric, timed.
 if input == "sources" {
